@@ -1,0 +1,41 @@
+# tijolo
+
+*Tijolo* (Portuguese for "brick") is a build orchestration utility for projects that
+mix languages and platforms.
+
+It is being built here, as part of cross-platform-research, because the sample apps
+this repository is aiming for need to orchestrate the builds of several languages and
+platforms: a shared core, native clients, and servers. Rather than collecting that into
+ad hoc scripts, we want to explore what a purpose-built orchestrator looks like.
+
+**This is early research.** This directory starts with just this README, and nothing
+here is a stable interface. See the [project status](../../README.md#project-status) of
+the repository.
+
+## Goals
+
+These are the starting goals and are subject to change:
+
+- **Reuse the existing build tooling of each target language whenever possible.**
+  Orchestrate the native tools instead of replacing them, so IDEs, the usual command
+  line workflows and AI agents keep working as they normally do.
+- **Self-bootstrapping.** It should be easy for humans and AI agents to get going in a
+  fresh checkout of a repository.
+- **Caching of build assets and tests.** Reproducible builds are a stretch goal, since
+  they make for much better caching properties.
+
+## Prior art
+
+- **[Bazel](https://bazel.build)** is the main source of inspiration, in particular its
+  ideas around hermetic, cacheable build steps and content-addressed outputs. This list
+  will grow as the research goes on.
+
+### Why not just use Bazel?
+
+Bazel is a great fit for many projects, but it comes with a major trade-off: it requires
+taking over the whole build, replacing the native build with its own rules, and it
+sometimes doesn't interact well with platform-specific build tooling. We want to develop
+on multiple platforms using each platform's own tooling (for example Xcode, Gradle and
+the usual web and server toolchains), so we want to explore whether a build orchestrator
+can play nicer with the native tooling of each platform, while keeping the benefits of
+caching and reproducibility where we can.
