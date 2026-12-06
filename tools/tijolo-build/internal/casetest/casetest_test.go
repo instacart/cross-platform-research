@@ -4,6 +4,7 @@ package casetest
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -12,7 +13,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/instacart/go-merrors/merrors"
+	"github.com/instacart/go-testhooks/testhooks"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -20,6 +21,12 @@ import (
 
 	"github.com/instacart/cross-platform-research/tools/tijolo-build/internal/engine"
 )
+
+// errInjector is what the test hooks for errors offer: the hook types of
+// go-testhooks are not exported, so the tests name them by this interface.
+type errInjector interface {
+	WithError(fakeErr error) testhooks.WithSetup
+}
 
 // recorder is a T that remembers what the harness reported instead of
 // failing the test that drives it.
@@ -261,18 +268,67 @@ func TestCasetest(t *testing.T) {
 		})
 
 		t.Run("a failure while preparing the case is reported with a stack trace", func(t *testing.T) {
+			hooks := map[string]errInjector{
+				"walking the input":    copyWalkErrHook,
+				"reading file info":    copyInfoErrHook,
+				"creating a directory": copyMkdirErrHook,
+				"reading a file":       copyReadErrHook,
+				"writing a file":       copyWriteErrHook,
+			}
+			for name, hook := range hooks {
+				t.Run(name, func(t *testing.T) {
+					RunSetup(t)
+					// A plain error has no stack: the one shown must come from the harness.
+					hook.WithError(errors.New("disk on fire")).SetupInTest(t)
+					run(t, engineCopyAToB)
+					require.Len(t, rec().errors, 1)
+					assert.Contains(t, rec().errors[0], "cannot prepare the case")
+					assert.Contains(t, rec().errors[0], "cannot copy "+filepath.Join(caseDir(), "input"))
+					assert.Contains(t, rec().errors[0], "disk on fire")
+					assert.Contains(t, rec().errors[0], "casetest.go")
+				})
+			}
+		})
+
+		t.Run("an unreadable directory in the input is reported", func(t *testing.T) {
+			if os.Geteuid() == 0 {
+				t.Skip("permissions do not apply to root")
+			}
 			RunSetup(t)
-			copyErrHook.WithError(merrors.New("disk on fire")).SetupInTest(t)
-			run(t, engineCopyAToB)
+			writeCase(t, caseDir(), input, output)
+			locked := filepath.Join(caseDir(), "input", "locked")
+			require.NoError(t, os.Mkdir(locked, 0o755))
+			require.NoError(t, os.Chmod(locked, 0))
+			t.Cleanup(func() { _ = os.Chmod(locked, 0o755) })
+			RunCase(rec(), caseDir(), engineCopyAToB)
 			require.Len(t, rec().errors, 1)
 			assert.Contains(t, rec().errors[0], "cannot prepare the case")
-			assert.Contains(t, rec().errors[0], "disk on fire")
-			assert.Contains(t, rec().errors[0], "casetest_test.go")
+			assert.Contains(t, rec().errors[0], "locked")
+		})
+
+		t.Run("a failure to read a golden file is reported with a stack trace", func(t *testing.T) {
+			RunSetup(t)
+			readGoldenErrHook.WithError(errors.New("io error")).SetupInTest(t)
+			run(t, engineCopyAToB)
+			require.Len(t, rec().errors, 1)
+			assert.Contains(t, rec().errors[0], "cannot read golden file output/b")
+			assert.Contains(t, rec().errors[0], "io error")
+			assert.Contains(t, rec().errors[0], "casetest.go")
+		})
+
+		t.Run("a failure to read a produced file is reported with a stack trace", func(t *testing.T) {
+			RunSetup(t)
+			readOutputErrHook.WithError(errors.New("io error")).SetupInTest(t)
+			run(t, engineCopyAToB)
+			require.Len(t, rec().errors, 1)
+			assert.Contains(t, rec().errors[0], "cannot read b")
+			assert.Contains(t, rec().errors[0], "io error")
+			assert.Contains(t, rec().errors[0], "casetest.go")
 		})
 
 		t.Run("a failure while comparing the output is reported with a stack trace", func(t *testing.T) {
 			RunSetup(t)
-			walkErrHook.WithError(merrors.New("walk failed")).SetupInTest(t)
+			walkErrHook.WithError(errors.New("walk failed")).SetupInTest(t)
 			run(t, engineCopyAToB)
 			require.Len(t, rec().errors, 1)
 			assert.Contains(t, rec().errors[0], "cannot compare the output")
@@ -350,13 +406,14 @@ func TestCasetest(t *testing.T) {
 		})
 
 		t.Run("a failure to find the cases is reported", func(t *testing.T) {
-			var reported error
-			reportDiscoverErrHook.WithValue(func(_ *testing.T, err error) { reported = err }).SetupInTest(t)
+			var reported string
+			reportErrorfHook.WithValue(func(format string, args ...any) {
+				reported = fmt.Sprintf(format, args...)
+			}).SetupInTest(t)
 
 			RunCases(t, filepath.Join(t.TempDir(), "missing"), engineCopyAToB)
 
-			require.Error(t, reported)
-			assert.Contains(t, reported.Error(), "cannot list the cases")
+			assert.Contains(t, reported, "cannot list the cases")
 		})
 	})
 

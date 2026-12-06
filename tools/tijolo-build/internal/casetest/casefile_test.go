@@ -3,6 +3,8 @@
 package casetest
 
 import (
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -33,6 +35,17 @@ func TestCaseFile(t *testing.T) {
 		_, err := loadCase(dir())
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "has no case.yml")
+	})
+
+	t.Run("a failure to read the file is reported with a stack trace", func(t *testing.T) {
+		RunSetup(t)
+		write(t, "outputs_matching:\n  - b\n")
+		// A plain error has no stack: the one shown must come from loadCase.
+		readCaseErrHook.WithError(errors.New("io error")).SetupInTest(t)
+		_, err := loadCase(dir())
+		require.Error(t, err)
+		assert.Contains(t, fmt.Sprintf("%+v", err), "io error")
+		assert.Contains(t, fmt.Sprintf("%+v", err), "casefile.go")
 	})
 
 	t.Run("an empty file is an error", func(t *testing.T) {

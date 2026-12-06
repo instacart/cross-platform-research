@@ -30,11 +30,21 @@ import (
 
 // Hooks that tests use to make the harness's own failure paths happen.
 var (
-	copyErrHook = testhooks.NewErrHook()
+	// Reading the input of a case while copying it to the run directory.
+	copyWalkErrHook  = testhooks.NewErrHook()
+	copyInfoErrHook  = testhooks.NewErrHook()
+	copyMkdirErrHook = testhooks.NewErrHook()
+	copyReadErrHook  = testhooks.NewErrHook()
+	copyWriteErrHook = testhooks.NewErrHook()
+	// Looking for golden files nobody listed.
 	walkErrHook = testhooks.NewErrHook()
-	// reportDiscoverErrHook replaces how RunCases reports a failure to find
-	// the cases, so that a test can observe it instead of failing.
-	reportDiscoverErrHook = testhooks.NewValueHook[func(t *testing.T, err error)]()
+	// Comparing one listed file.
+	readGoldenErrHook = testhooks.NewErrHook()
+	readOutputErrHook = testhooks.NewErrHook()
+	// reportErrorfHook replaces the function RunCases uses to report a
+	// failure to find the cases, so that a test can observe it instead of
+	// failing. By default it is t.Errorf.
+	reportErrorfHook = testhooks.NewValueHook[func(format string, args ...any)]()
 )
 
 // T is the part of *testing.T that RunCase uses. It is an interface so that
@@ -78,8 +88,8 @@ func RunCases(t *testing.T, dir string, run RunFunc) {
 	t.Helper()
 	names, err := Discover(dir)
 	if err != nil {
-		report := reportDiscoverErrHook.Apply(func(t *testing.T, err error) { t.Errorf("%+v", err) })
-		report(t, err)
+		errorf := reportErrorfHook.Apply(t.Errorf)
+		errorf("%+v", err)
 		return
 	}
 	for _, name := range names {
@@ -111,7 +121,7 @@ func RunCase(t T, caseDir string, run RunFunc) {
 	}
 
 	workDir := t.TempDir()
-	if err := copyErrHook.Apply(copyTree(inputDir, workDir)); err != nil {
+	if err := copyTree(inputDir, workDir); err != nil {
 		t.Errorf("cannot prepare the case: %+v", err)
 		return
 	}
@@ -128,21 +138,17 @@ func RunCase(t T, caseDir string, run RunFunc) {
 		checkOutput(t, outputDir, workDir, rel)
 	}
 
-	err = walkErrHook.Apply(filepath.WalkDir(outputDir, func(path string, d fs.DirEntry, err error) error {
+	err = walkErrHook.Apply(fs.WalkDir(os.DirFS(outputDir), ".", func(rel string, d fs.DirEntry, err error) error {
 		if err != nil || d.IsDir() {
 			return err
 		}
-		rel, err := filepath.Rel(outputDir, path)
-		if err != nil {
-			return merrors.Wrap(err)
-		}
-		if rel = filepath.ToSlash(rel); !listed[rel] {
+		if !listed[rel] {
 			t.Errorf("unused golden file output/%s: it is not listed in case.yml", rel)
 		}
 		return nil
 	}))
 	if err != nil {
-		t.Errorf("cannot compare the output: %+v", err)
+		t.Errorf("cannot compare the output: %+v", merrors.Wrap(err))
 	}
 }
 
@@ -155,6 +161,7 @@ func checkOutput(t T, outputDir, workDir, rel string) {
 		return
 	}
 	want, err := os.ReadFile(filepath.Join(outputDir, filepath.FromSlash(rel)))
+	err = readGoldenErrHook.Apply(err)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
 		t.Errorf("golden file output/%s not found", rel)
@@ -168,6 +175,7 @@ func checkOutput(t T, outputDir, workDir, rel string) {
 		return
 	}
 	got, err := os.ReadFile(filepath.Join(workDir, filepath.FromSlash(rel)))
+	err = readOutputErrHook.Apply(err)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
 		t.Errorf("missing file %s", rel)
@@ -198,32 +206,31 @@ func symlinkIn(dir, rel string) string {
 }
 
 // copyTree copies the directory tree under src into the existing directory
-// dst, keeping file permissions.
+// dst, keeping file permissions. Paths inside the tree are slash-separated;
+// they become host paths only where dst is written.
 func copyTree(src, dst string) error {
-	return filepath.WalkDir(src, func(path string, d fs.DirEntry, err error) error {
+	fsys := os.DirFS(src)
+	err := copyWalkErrHook.Apply(fs.WalkDir(fsys, ".", func(rel string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return merrors.Wrap(err)
 		}
-		rel, err := filepath.Rel(src, path)
-		if err != nil {
-			return merrors.Wrap(err)
-		}
-		target := filepath.Join(dst, rel)
+		target := filepath.Join(dst, filepath.FromSlash(rel))
 		info, err := d.Info()
-		if err != nil {
+		if err = copyInfoErrHook.Apply(err); err != nil {
 			return merrors.Wrap(err)
 		}
 		switch {
 		case d.IsDir():
-			return merrors.Wrap(os.MkdirAll(target, 0o755))
+			return merrors.Wrap(copyMkdirErrHook.Apply(os.MkdirAll(target, 0o755)))
 		case info.Mode().IsRegular():
-			data, err := os.ReadFile(path)
-			if err != nil {
+			data, err := fs.ReadFile(fsys, rel)
+			if err = copyReadErrHook.Apply(err); err != nil {
 				return merrors.Wrap(err)
 			}
-			return merrors.Wrap(os.WriteFile(target, data, info.Mode().Perm()))
+			return merrors.Wrap(copyWriteErrHook.Apply(os.WriteFile(target, data, info.Mode().Perm())))
 		default:
 			return merrors.Errorf("unsupported file type for %s", rel)
 		}
-	})
+	}))
+	return merrors.Wrap(err, merrors.WithMessagef("cannot copy %s", src))
 }

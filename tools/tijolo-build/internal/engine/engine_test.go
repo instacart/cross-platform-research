@@ -1,17 +1,27 @@
+//go:build !notest
+
 package engine
 
 import (
 	"bytes"
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
 
+	"github.com/instacart/go-testhooks/testhooks"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	. "github.com/instacart/go-testsetup/testsetup"
 )
+
+// errInjector is what the test hooks for errors offer: the hook types of
+// go-testhooks are not exported, so the tests name them by this interface.
+type errInjector interface {
+	WithError(fakeErr error) testhooks.WithSetup
+}
 
 func TestRun(t *testing.T) {
 	dir := Let(t, func(t *testing.T) string { return t.TempDir() })
@@ -58,5 +68,27 @@ func TestRun(t *testing.T) {
 		assert.Equal(t, 1, run().ExitCode)
 		assert.Contains(t, stderr.String(), "cannot read a")
 		assert.NoFileExists(t, filepath.Join(dir(), "b"))
+	})
+
+	t.Run("a failure to stat, read or write is reported with the step that failed", func(t *testing.T) {
+		hooks := map[string]struct {
+			hook errInjector
+			want string
+		}{
+			"stat":  {statErrHook, "cannot read a"},
+			"read":  {readErrHook, "cannot read a"},
+			"write": {writeErrHook, "cannot write b"},
+		}
+		for name, tc := range hooks {
+			t.Run(name, func(t *testing.T) {
+				RunSetup(t)
+				write(t, "a", "x\n", 0o644)
+				tc.hook.WithError(errors.New("io error")).SetupInTest(t)
+
+				require.Equal(t, 1, run().ExitCode)
+				assert.Contains(t, stderr.String(), tc.want)
+				assert.Contains(t, stderr.String(), "io error")
+			})
+		}
 	})
 }

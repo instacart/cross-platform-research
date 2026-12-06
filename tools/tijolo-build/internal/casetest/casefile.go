@@ -13,8 +13,12 @@ import (
 	"strings"
 
 	"github.com/instacart/go-merrors/merrors"
+	"github.com/instacart/go-testhooks/testhooks"
 	"go.yaml.in/yaml/v3"
 )
+
+// readCaseErrHook lets a test make reading case.yml fail.
+var readCaseErrHook = testhooks.NewErrHook()
 
 // Case is the content of a case's case.yml: what the run must produce.
 type Case struct {
@@ -29,6 +33,7 @@ type Case struct {
 // so a misspelled field cannot silently check nothing.
 func loadCase(caseDir string) (Case, error) {
 	data, err := os.ReadFile(filepath.Join(caseDir, "case.yml"))
+	err = readCaseErrHook.Apply(err)
 	if errors.Is(err, fs.ErrNotExist) {
 		return Case{}, merrors.Errorf("case %s has no case.yml", caseDir)
 	}
