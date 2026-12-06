@@ -6,9 +6,10 @@
 // run on), an output/ directory (golden files) and a case.yml that says what
 // the run must produce: the paths listed in outputs_matching must exist
 // afterwards with the same content as the golden file with the same path. A
-// golden file that case.yml does not list is an error. The engine never runs
-// on the case itself: input/ is copied into a fresh temporary directory
-// first.
+// golden file that case.yml does not list is an error, and so is an input
+// file that the run edits, deletes or whose permissions it changes. The
+// engine never runs on the case itself: input/ is copied into a fresh
+// temporary directory first.
 package casetest
 
 import (
@@ -132,6 +133,8 @@ func RunCase(t T, caseDir string, run RunFunc) {
 		t.Errorf("the engine exited with code %d\nstdout: %s\nstderr: %s", res.ExitCode, stdout.String(), stderr.String())
 	}
 
+	checkInputsUnchanged(t, inputDir, workDir)
+
 	listed := map[string]bool{}
 	for _, rel := range c.OutputsMatching {
 		listed[rel] = true
@@ -149,6 +152,47 @@ func RunCase(t T, caseDir string, run RunFunc) {
 	}))
 	if err != nil {
 		t.Errorf("cannot compare the output: %+v", merrors.Wrap(err))
+	}
+}
+
+// checkInputsUnchanged checks that every file of the case's input/ is still
+// in the run directory with the content it had: running the engine must not
+// edit or delete the project it is run on.
+func checkInputsUnchanged(t T, inputDir, workDir string) {
+	t.Helper()
+	fsys := os.DirFS(inputDir)
+	err := fs.WalkDir(fsys, ".", func(rel string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		want, err := fs.ReadFile(fsys, rel)
+		if err != nil {
+			return merrors.Wrap(err)
+		}
+		if link := symlinkIn(workDir, rel); link != "" {
+			t.Errorf("input file %s was replaced by a symlink (%s) during the run", rel, link)
+			return nil
+		}
+		path := filepath.Join(workDir, filepath.FromSlash(rel))
+		got, err := os.ReadFile(path)
+		switch {
+		case errors.Is(err, fs.ErrNotExist):
+			t.Errorf("input file %s was deleted by the run", rel)
+		case err != nil:
+			t.Errorf("cannot read input file %s: %+v", rel, merrors.Wrap(err))
+		case !bytes.Equal(got, want):
+			t.Errorf("input file %s was changed by the run\nwant: %q\n got: %q", rel, want, got)
+		default:
+			wantInfo, wantErr := d.Info()
+			gotInfo, gotErr := os.Stat(path)
+			if wantErr == nil && gotErr == nil && wantInfo.Mode().Perm() != gotInfo.Mode().Perm() {
+				t.Errorf("input file %s changed mode from %v to %v during the run", rel, wantInfo.Mode().Perm(), gotInfo.Mode().Perm())
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Errorf("cannot check the inputs: %+v", merrors.Wrap(err))
 	}
 }
 
@@ -227,7 +271,12 @@ func copyTree(src, dst string) error {
 			if err = copyReadErrHook.Apply(err); err != nil {
 				return merrors.Wrap(err)
 			}
-			return merrors.Wrap(copyWriteErrHook.Apply(os.WriteFile(target, data, info.Mode().Perm())))
+			// WriteFile applies the umask; Chmod makes the copy's mode exactly the input's.
+			werr := os.WriteFile(target, data, info.Mode().Perm())
+			if werr == nil {
+				werr = os.Chmod(target, info.Mode().Perm())
+			}
+			return merrors.Wrap(copyWriteErrHook.Apply(werr))
 		default:
 			return merrors.Errorf("unsupported file type for %s", rel)
 		}

@@ -55,6 +55,7 @@ func writeTree(t *testing.T, dir string, files map[string]string) {
 		path := filepath.Join(dir, filepath.FromSlash(name))
 		require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
 		require.NoError(t, os.WriteFile(path, []byte(content), 0o644))
+		require.NoError(t, os.Chmod(path, 0o644)) // not subject to the umask
 	}
 }
 
@@ -160,6 +161,60 @@ func TestCasetest(t *testing.T) {
 			assert.Contains(t, rec().all(), "exited with code 3")
 			assert.Contains(t, rec().all(), "some progress")
 			assert.Contains(t, rec().all(), "something broke")
+		})
+
+		t.Run("reports an input file that the run edited", func(t *testing.T) {
+			RunSetup(t)
+			input = map[string]string{"a": "hello\n", "dir/c": "keep\n"}
+			run(t, func(ctx context.Context, o engine.Options) engine.Result {
+				require.NoError(t, os.WriteFile(filepath.Join(o.Dir, "dir", "c"), []byte("changed\n"), 0o644))
+				return engineCopyAToB(ctx, o)
+			})
+			require.Len(t, rec().errors, 1)
+			assert.Contains(t, rec().errors[0], "input file dir/c was changed by the run")
+			assert.Contains(t, rec().errors[0], `want: "keep\n"`)
+			assert.Contains(t, rec().errors[0], `got: "changed\n"`)
+		})
+
+		t.Run("reports an input file that the run deleted", func(t *testing.T) {
+			RunSetup(t)
+			input = map[string]string{"a": "hello\n", "other": "x\n"}
+			run(t, func(ctx context.Context, o engine.Options) engine.Result {
+				res := engineCopyAToB(ctx, o)
+				require.NoError(t, os.Remove(filepath.Join(o.Dir, "other")))
+				return res
+			})
+			require.Len(t, rec().errors, 1)
+			assert.Equal(t, "input file other was deleted by the run", rec().errors[0])
+		})
+
+		t.Run("reports an input file whose mode the run changed", func(t *testing.T) {
+			RunSetup(t)
+			run(t, func(ctx context.Context, o engine.Options) engine.Result {
+				require.NoError(t, os.Chmod(filepath.Join(o.Dir, "a"), 0o755))
+				return engineCopyAToB(ctx, o)
+			})
+			require.Len(t, rec().errors, 1)
+			assert.Equal(t, "input file a changed mode from -rw-r--r-- to -rwxr-xr-x during the run", rec().errors[0])
+		})
+
+		t.Run("reports an input file that the run replaced by a symlink", func(t *testing.T) {
+			RunSetup(t)
+			run(t, func(ctx context.Context, o engine.Options) engine.Result {
+				res := engineCopyAToB(ctx, o)
+				require.NoError(t, os.Remove(filepath.Join(o.Dir, "a")))
+				require.NoError(t, os.Symlink("b", filepath.Join(o.Dir, "a")))
+				return res
+			})
+			require.Len(t, rec().errors, 1)
+			assert.Equal(t, "input file a was replaced by a symlink (a) during the run", rec().errors[0])
+		})
+
+		t.Run("an engine that leaves the inputs alone passes", func(t *testing.T) {
+			RunSetup(t)
+			input = map[string]string{"a": "hello\n", "dir/c": "keep\n"}
+			run(t, engineCopyAToB)
+			assert.Empty(t, rec().errors)
 		})
 
 		t.Run("reports a golden file that case.yml does not list", func(t *testing.T) {
