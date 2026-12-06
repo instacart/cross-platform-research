@@ -3,9 +3,12 @@
 // Package casetest runs integration test cases against the engine.
 //
 // A case is a directory with an input/ directory (the project the engine is
-// run on) and an output/ directory (files that must exist afterwards with
-// the same content). The engine never runs on the case itself: input/ is
-// copied into a fresh temporary directory first.
+// run on), an output/ directory (golden files) and a case.yml that says what
+// the run must produce: the paths listed in outputs_matching must exist
+// afterwards with the same content as the golden file with the same path. A
+// golden file that case.yml does not list is an error. The engine never runs
+// on the case itself: input/ is copied into a fresh temporary directory
+// first.
 package casetest
 
 import (
@@ -87,10 +90,9 @@ func RunCases(t *testing.T, dir string, run RunFunc) {
 	}
 }
 
-// RunCase runs the case in caseDir: it copies caseDir/input to a temporary
-// directory, runs the engine there and checks that every file of
-// caseDir/output exists in that directory with identical content. Problems
-// are reported with t.Errorf.
+// RunCase runs the case in caseDir: it reads case.yml, copies
+// caseDir/input to a temporary directory, runs the engine there and checks
+// the result against case.yml. Problems are reported with t.Errorf.
 func RunCase(t T, caseDir string, run RunFunc) {
 	t.Helper()
 	inputDir := filepath.Join(caseDir, "input")
@@ -100,6 +102,12 @@ func RunCase(t T, caseDir string, run RunFunc) {
 			t.Errorf("case %s has no %s directory", caseDir, filepath.Base(d))
 			return
 		}
+	}
+
+	c, err := loadCase(caseDir)
+	if err != nil {
+		t.Errorf("%+v", err)
+		return
 	}
 
 	workDir := t.TempDir()
@@ -114,7 +122,13 @@ func RunCase(t T, caseDir string, run RunFunc) {
 		t.Errorf("the engine exited with code %d\nstdout: %s\nstderr: %s", res.ExitCode, stdout.String(), stderr.String())
 	}
 
-	err := walkErrHook.Apply(filepath.WalkDir(outputDir, func(path string, d fs.DirEntry, err error) error {
+	listed := map[string]bool{}
+	for _, rel := range c.OutputsMatching {
+		listed[rel] = true
+		checkOutput(t, outputDir, workDir, rel)
+	}
+
+	err = walkErrHook.Apply(filepath.WalkDir(outputDir, func(path string, d fs.DirEntry, err error) error {
 		if err != nil || d.IsDir() {
 			return err
 		}
@@ -122,31 +136,45 @@ func RunCase(t T, caseDir string, run RunFunc) {
 		if err != nil {
 			return merrors.Wrap(err)
 		}
-		if d.Type()&fs.ModeSymlink != 0 {
-			t.Errorf("expected file %s is a symlink; symlinks are not supported yet", filepath.ToSlash(rel))
-			return nil
-		}
-		if link := symlinkIn(workDir, rel); link != "" {
-			t.Errorf("%s is a symlink; symlinks are not supported yet", link)
-			return nil
-		}
-		want, err := os.ReadFile(path)
-		if err != nil {
-			return merrors.Wrap(err)
-		}
-		got, err := os.ReadFile(filepath.Join(workDir, rel))
-		switch {
-		case errors.Is(err, fs.ErrNotExist):
-			t.Errorf("missing file %s", filepath.ToSlash(rel))
-		case err != nil:
-			t.Errorf("cannot read %s: %+v", filepath.ToSlash(rel), merrors.Wrap(err))
-		case !bytes.Equal(got, want):
-			t.Errorf("file %s differs\nwant: %q\n got: %q", filepath.ToSlash(rel), want, got)
+		if rel = filepath.ToSlash(rel); !listed[rel] {
+			t.Errorf("unused golden file output/%s: it is not listed in case.yml", rel)
 		}
 		return nil
 	}))
 	if err != nil {
 		t.Errorf("cannot compare the output: %+v", err)
+	}
+}
+
+// checkOutput checks that the file rel of the run directory has the content
+// of the golden file with the same path in outputDir.
+func checkOutput(t T, outputDir, workDir, rel string) {
+	t.Helper()
+	if link := symlinkIn(outputDir, rel); link != "" {
+		t.Errorf("golden file output/%s is a symlink; symlinks are not supported yet", link)
+		return
+	}
+	want, err := os.ReadFile(filepath.Join(outputDir, filepath.FromSlash(rel)))
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		t.Errorf("golden file output/%s not found", rel)
+		return
+	case err != nil:
+		t.Errorf("cannot read golden file output/%s: %+v", rel, merrors.Wrap(err))
+		return
+	}
+	if link := symlinkIn(workDir, rel); link != "" {
+		t.Errorf("%s is a symlink; symlinks are not supported yet", link)
+		return
+	}
+	got, err := os.ReadFile(filepath.Join(workDir, filepath.FromSlash(rel)))
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		t.Errorf("missing file %s", rel)
+	case err != nil:
+		t.Errorf("cannot read %s: %+v", rel, merrors.Wrap(err))
+	case !bytes.Equal(got, want):
+		t.Errorf("file %s differs\nwant: %q\n got: %q", rel, want, got)
 	}
 }
 

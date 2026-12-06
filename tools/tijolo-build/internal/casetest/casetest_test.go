@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"testing"
@@ -37,15 +38,36 @@ func (r *recorder) TempDir() string { return r.t.TempDir() }
 
 func (r *recorder) all() string { return strings.Join(r.errors, "\n") }
 
-// writeTree creates the files (path to content) under dir.
+// writeTree creates the files under dir. The keys are slash-separated paths
+// (the form used everywhere inside tijolo), converted to the host separator
+// only here, where the filesystem is touched.
 func writeTree(t *testing.T, dir string, files map[string]string) {
 	t.Helper()
 	require.NoError(t, os.MkdirAll(dir, 0o755))
 	for name, content := range files {
-		path := filepath.Join(dir, name)
+		path := filepath.Join(dir, filepath.FromSlash(name))
 		require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
 		require.NoError(t, os.WriteFile(path, []byte(content), 0o644))
 	}
+}
+
+// outputsMatching returns the content of a case.yml that lists these paths.
+func outputsMatching(paths ...string) string {
+	return "outputs_matching:\n  - " + strings.Join(paths, "\n  - ") + "\n"
+}
+
+// writeCase writes a case: its input/ and output/ trees and a case.yml that
+// lists every file of output.
+func writeCase(t *testing.T, dir string, input, output map[string]string) {
+	t.Helper()
+	paths := make([]string, 0, len(output))
+	for p := range output {
+		paths = append(paths, p)
+	}
+	sort.Strings(paths)
+	writeTree(t, filepath.Join(dir, "input"), input)
+	writeTree(t, filepath.Join(dir, "output"), output)
+	writeTree(t, dir, map[string]string{"case.yml": outputsMatching(paths...)})
 }
 
 // engineCopyAToB is a fake engine that does what the real placeholder does.
@@ -74,8 +96,7 @@ func TestCasetest(t *testing.T) {
 		// run builds the case from input and output and runs the harness on it.
 		run := func(t *testing.T, engineFn RunFunc) {
 			t.Helper()
-			writeTree(t, filepath.Join(caseDir(), "input"), input)
-			writeTree(t, filepath.Join(caseDir(), "output"), output)
+			writeCase(t, caseDir(), input, output)
 			RunCase(rec(), caseDir(), engineFn)
 		}
 
@@ -90,8 +111,8 @@ func TestCasetest(t *testing.T) {
 			input = map[string]string{"dir/a": "x"}
 			output = map[string]string{"dir/sub/b": "x"}
 			run(t, func(_ context.Context, o engine.Options) engine.Result {
-				require.NoError(t, os.MkdirAll(filepath.Join(o.Dir, "dir/sub"), 0o755))
-				require.NoError(t, os.WriteFile(filepath.Join(o.Dir, "dir/sub/b"), []byte("x"), 0o644))
+				require.NoError(t, os.MkdirAll(filepath.Join(o.Dir, filepath.FromSlash("dir/sub")), 0o755))
+				require.NoError(t, os.WriteFile(filepath.Join(o.Dir, filepath.FromSlash("dir/sub/b")), []byte("x"), 0o644))
 				return engine.Result{}
 			})
 			assert.Empty(t, rec().errors)
@@ -132,6 +153,61 @@ func TestCasetest(t *testing.T) {
 			assert.Contains(t, rec().all(), "exited with code 3")
 			assert.Contains(t, rec().all(), "some progress")
 			assert.Contains(t, rec().all(), "something broke")
+		})
+
+		t.Run("reports a golden file that case.yml does not list", func(t *testing.T) {
+			RunSetup(t)
+			output = map[string]string{"b": "hello\n", "extra": "left over\n"}
+			writeCase(t, caseDir(), input, output)
+			writeTree(t, caseDir(), map[string]string{"case.yml": outputsMatching("b")})
+			RunCase(rec(), caseDir(), engineCopyAToB)
+			require.Len(t, rec().errors, 1)
+			assert.Equal(t, "unused golden file output/extra: it is not listed in case.yml", rec().errors[0])
+		})
+
+		t.Run("reports a listed path that has no golden file", func(t *testing.T) {
+			RunSetup(t)
+			writeCase(t, caseDir(), input, output)
+			writeTree(t, caseDir(), map[string]string{"case.yml": outputsMatching("b", "missing")})
+			RunCase(rec(), caseDir(), engineCopyAToB)
+			require.Len(t, rec().errors, 1)
+			assert.Equal(t, "golden file output/missing not found", rec().errors[0])
+		})
+
+		t.Run("reports a listed file the engine did not produce", func(t *testing.T) {
+			RunSetup(t)
+			output = map[string]string{"b": "hello\n", "other": "not checked here\n"}
+			writeCase(t, caseDir(), input, output)
+			writeTree(t, caseDir(), map[string]string{"case.yml": outputsMatching("b", "other")})
+			RunCase(rec(), caseDir(), engineCopyAToB)
+			require.Len(t, rec().errors, 1)
+			assert.Equal(t, "missing file other", rec().errors[0])
+		})
+
+		t.Run("a case without case.yml or with a bad one is reported before the engine runs", func(t *testing.T) {
+			for name, ymlContent := range map[string]string{"missing": "", "unknown field": "outputs_matchin:\n  - b\n"} {
+				t.Run(name, func(t *testing.T) {
+					RunSetup(t)
+					ran := false
+					fake := func(ctx context.Context, o engine.Options) engine.Result {
+						ran = true
+						return engineCopyAToB(ctx, o)
+					}
+					writeTree(t, filepath.Join(caseDir(), "input"), input)
+					writeTree(t, filepath.Join(caseDir(), "output"), output)
+					if ymlContent != "" {
+						writeTree(t, caseDir(), map[string]string{"case.yml": ymlContent})
+					}
+					RunCase(rec(), caseDir(), fake)
+					require.Len(t, rec().errors, 1)
+					if ymlContent == "" {
+						assert.Contains(t, rec().errors[0], "has no case.yml")
+					} else {
+						assert.Contains(t, rec().errors[0], "outputs_matchin")
+					}
+					assert.False(t, ran)
+				})
+			}
 		})
 
 		t.Run("reports a case without output", func(t *testing.T) {
@@ -176,8 +252,7 @@ func TestCasetest(t *testing.T) {
 
 		t.Run("reports an input that cannot be copied", func(t *testing.T) {
 			RunSetup(t)
-			writeTree(t, filepath.Join(caseDir(), "output"), output)
-			writeTree(t, filepath.Join(caseDir(), "input"), input)
+			writeCase(t, caseDir(), input, output)
 			require.NoError(t, os.Symlink("a", filepath.Join(caseDir(), "input", "link")))
 			RunCase(rec(), caseDir(), engineCopyAToB)
 			require.Len(t, rec().errors, 1)
@@ -249,8 +324,7 @@ func TestCasetest(t *testing.T) {
 		t.Run("runs every case once, each on its own input", func(t *testing.T) {
 			dir := t.TempDir()
 			for _, name := range []string{"one", "two", "three"} {
-				writeTree(t, filepath.Join(dir, name, "input"), map[string]string{"a": name})
-				writeTree(t, filepath.Join(dir, name, "output"), map[string]string{"b": name})
+				writeCase(t, filepath.Join(dir, name), map[string]string{"a": name}, map[string]string{"b": name})
 			}
 			// Each case's input is its own name; the fake engine records which
 			// inputs it saw.
@@ -295,7 +369,7 @@ func TestCasetest(t *testing.T) {
 
 		t.Run("a produced symlink is reported, not followed", func(t *testing.T) {
 			RunSetup(t)
-			writeTree(t, filepath.Join(caseDir(), "output"), map[string]string{"b": "hello\n"})
+			writeTree(t, caseDir(), map[string]string{"output/b": "hello\n", "case.yml": outputsMatching("b")})
 			RunCase(rec(), caseDir(), func(_ context.Context, o engine.Options) engine.Result {
 				require.NoError(t, os.Symlink("a", filepath.Join(o.Dir, "b")))
 				return engine.Result{}
@@ -306,7 +380,7 @@ func TestCasetest(t *testing.T) {
 
 		t.Run("a symlinked directory in the middle of the path is reported, not followed", func(t *testing.T) {
 			RunSetup(t)
-			writeTree(t, filepath.Join(caseDir(), "output"), map[string]string{"dir/b": "hello\n"})
+			writeTree(t, caseDir(), map[string]string{"output/dir/b": "hello\n", "case.yml": outputsMatching("dir/b")})
 			RunCase(rec(), caseDir(), func(_ context.Context, o engine.Options) engine.Result {
 				require.NoError(t, os.MkdirAll(filepath.Join(o.Dir, "real"), 0o755))
 				require.NoError(t, os.WriteFile(filepath.Join(o.Dir, "real", "b"), []byte("hello\n"), 0o644))
@@ -319,10 +393,10 @@ func TestCasetest(t *testing.T) {
 
 		t.Run("an expected file that is a symlink is reported", func(t *testing.T) {
 			RunSetup(t)
-			writeTree(t, filepath.Join(caseDir(), "output"), map[string]string{"real": "hello\n"})
+			writeTree(t, caseDir(), map[string]string{"output/real": "hello\n", "case.yml": outputsMatching("b", "real")})
 			require.NoError(t, os.Symlink("real", filepath.Join(caseDir(), "output", "b")))
 			RunCase(rec(), caseDir(), engineCopyAToB)
-			assert.Contains(t, rec().all(), "expected file b is a symlink")
+			assert.Contains(t, rec().all(), "golden file output/b is a symlink")
 		})
 	})
 }

@@ -7,9 +7,7 @@ require (
 	github.com/instacart/go-testhooks v0.1.1
 	github.com/instacart/go-testsetup v0.1.0
 	github.com/stretchr/testify v1.12.1
+	go.yaml.in/yaml/v3 v3.0.6
 )
 
-require (
-	github.com/go-errors/errors v1.5.1 // indirect
-	go.yaml.in/yaml/v3 v3.0.5 // indirect
-)
+require github.com/go-errors/errors v1.5.1 // indirect

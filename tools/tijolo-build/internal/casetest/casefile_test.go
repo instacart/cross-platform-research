@@ -1,0 +1,101 @@
+//go:build !notest
+
+package casetest
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	. "github.com/instacart/go-testsetup/testsetup"
+)
+
+func TestCaseFile(t *testing.T) {
+	dir := Let(t, func(t *testing.T) string { return t.TempDir() })
+	write := func(t *testing.T, content string) {
+		t.Helper()
+		require.NoError(t, os.WriteFile(filepath.Join(dir(), "case.yml"), []byte(content), 0o644))
+	}
+
+	t.Run("reads outputs_matching", func(t *testing.T) {
+		RunSetup(t)
+		write(t, "outputs_matching:\n  - b\n  - sub/dir/c.txt\n")
+		c, err := loadCase(dir())
+		require.NoError(t, err)
+		assert.Equal(t, []string{"b", "sub/dir/c.txt"}, c.OutputsMatching)
+	})
+
+	t.Run("a missing file is an error", func(t *testing.T) {
+		RunSetup(t)
+		_, err := loadCase(dir())
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "has no case.yml")
+	})
+
+	t.Run("an empty file is an error", func(t *testing.T) {
+		RunSetup(t)
+		write(t, "")
+		_, err := loadCase(dir())
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "is empty")
+	})
+
+	t.Run("an unknown field is an error", func(t *testing.T) {
+		RunSetup(t)
+		write(t, "outputs_matchin:\n  - b\n")
+		_, err := loadCase(dir())
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "outputs_matchin")
+	})
+
+	t.Run("invalid yaml is an error", func(t *testing.T) {
+		RunSetup(t)
+		write(t, "outputs_matching: [b\n")
+		_, err := loadCase(dir())
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "cannot read")
+	})
+
+	t.Run("paths must be clean, relative and use forward slashes", func(t *testing.T) {
+		for _, bad := range []string{`""`, `/etc/passwd`, `../x`, `a/../b`, `./b`, `a//b`, `a\b`, `.`, `..`} {
+			t.Run(bad, func(t *testing.T) {
+				RunSetup(t)
+				write(t, "outputs_matching:\n  - "+bad+"\n")
+				_, err := loadCase(dir())
+				require.Error(t, err)
+				assert.Contains(t, err.Error(), "outputs_matching")
+			})
+		}
+	})
+
+	t.Run("a case that expects nothing is an error", func(t *testing.T) {
+		for name, content := range map[string]string{"empty list": "outputs_matching: []\n", "null": "outputs_matching:\n", "no field": "{}\n"} {
+			t.Run(name, func(t *testing.T) {
+				RunSetup(t)
+				write(t, content)
+				_, err := loadCase(dir())
+				require.Error(t, err)
+				assert.Contains(t, err.Error(), "expects nothing")
+			})
+		}
+	})
+
+	t.Run("a second YAML document is an error", func(t *testing.T) {
+		RunSetup(t)
+		write(t, "outputs_matching:\n  - b\n---\noutputs_matching:\n  - c\n")
+		_, err := loadCase(dir())
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "single YAML document")
+	})
+
+	t.Run("listing a path twice is an error", func(t *testing.T) {
+		RunSetup(t)
+		write(t, "outputs_matching:\n  - b\n  - b\n")
+		_, err := loadCase(dir())
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "twice")
+	})
+}
