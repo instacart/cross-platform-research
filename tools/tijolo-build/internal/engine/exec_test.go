@@ -21,12 +21,14 @@ import (
 func TestExec(t *testing.T) {
 	dir := Let(t, func(t *testing.T) string { return t.TempDir() })
 	var stdout, stderr bytes.Buffer
+	var env []string
 	AddSetup(t, func(t *testing.T) {
 		stdout.Reset()
 		stderr.Reset()
+		env = []string{"PATH=/usr/bin:/bin"}
 	})
 	runExecTarget := func(command string) error {
-		return runExec(context.Background(), Options{Dir: dir(), Stdout: &stdout, Stderr: &stderr},
+		return runExec(context.Background(), Options{Dir: dir(), Env: env, Stdout: &stdout, Stderr: &stderr},
 			Target{Name: "t", Kind: "exec", Command: command})
 	}
 
@@ -42,6 +44,30 @@ func TestExec(t *testing.T) {
 		assert.Equal(t, dir()+"\n", string(where))
 	})
 
+	t.Run("the command gets only the environment of the options", func(t *testing.T) {
+		RunSetup(t)
+		env = []string{"PATH=/usr/bin:/bin", "FOO=bar"}
+		t.Setenv("FROM_THE_PROCESS", "leaked")
+
+		require.NoError(t, runExecTarget("echo $FOO ${FROM_THE_PROCESS-unset} > out"))
+
+		out, err := os.ReadFile(filepath.Join(dir(), "out"))
+		require.NoError(t, err)
+		assert.Equal(t, "bar unset\n", string(out))
+	})
+
+	t.Run("a nil environment is an empty one", func(t *testing.T) {
+		RunSetup(t)
+		env = nil
+		t.Setenv("FROM_THE_PROCESS", "leaked")
+
+		require.NoError(t, runExecTarget("echo ${FROM_THE_PROCESS-unset} > out"))
+
+		out, err := os.ReadFile(filepath.Join(dir(), "out"))
+		require.NoError(t, err)
+		assert.Equal(t, "unset\n", string(out))
+	})
+
 	t.Run("a cancelled run does not wait for a command that keeps the streams open", func(t *testing.T) {
 		RunSetup(t)
 		waitDelayHook.WithValue(100 * time.Millisecond).SetupInTest(t)
@@ -49,7 +75,7 @@ func TestExec(t *testing.T) {
 		defer cancel()
 		start := time.Now()
 
-		err := runExec(ctx, Options{Dir: dir(), Stdout: &stdout, Stderr: &stderr},
+		err := runExec(ctx, Options{Dir: dir(), Env: env, Stdout: &stdout, Stderr: &stderr},
 			Target{Name: "t", Kind: "exec", Command: "sleep 30; echo late"})
 
 		require.Error(t, err)

@@ -36,6 +36,7 @@ func TestTj(t *testing.T) {
 		require.NotNil(t, gotOptions)
 		assert.Equal(t, ".", gotOptions.Dir)
 		assert.Equal(t, os.Args[1:], gotOptions.Args)
+		assert.Equal(t, os.Environ(), gotOptions.Env)
 		assert.Same(t, os.Stdout, gotOptions.Stdout)
 		assert.Same(t, os.Stderr, gotOptions.Stderr)
 		assert.Equal(t, []int{0}, exitCodes)

@@ -18,12 +18,14 @@ import (
 func TestRun(t *testing.T) {
 	dir := Let(t, func(t *testing.T) string { return t.TempDir() })
 	var stdout, stderr bytes.Buffer
+	var env []string
 	AddSetup(t, func(t *testing.T) {
 		stdout.Reset()
 		stderr.Reset()
+		env = []string{"PATH=/usr/bin:/bin"}
 	})
 	run := func() Result {
-		return Run(context.Background(), Options{Dir: dir(), Stdout: &stdout, Stderr: &stderr})
+		return Run(context.Background(), Options{Dir: dir(), Env: env, Stdout: &stdout, Stderr: &stderr})
 	}
 	write := func(t *testing.T, name, content string) {
 		t.Helper()

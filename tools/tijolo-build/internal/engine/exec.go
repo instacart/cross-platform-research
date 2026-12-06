@@ -25,10 +25,14 @@ func runTarget(ctx context.Context, o Options, t Target) error {
 }
 
 // runExec runs the command of an exec target with the shell, in the project
-// directory.
+// directory, with the environment of the options.
 func runExec(ctx context.Context, o Options, t Target) error {
 	cmd := exec.CommandContext(ctx, "/bin/sh", "-c", t.Command)
 	cmd.Dir = o.Dir
+	cmd.Env = o.Env
+	if cmd.Env == nil {
+		cmd.Env = []string{} // nil would make os/exec inherit the process environment
+	}
 	// When ctx is cancelled only the shell is killed; a command it started may keep the
 	// output streams open, so do not wait for them for long.
 	cmd.WaitDelay = waitDelayHook.Apply(5 * time.Second)

@@ -9,14 +9,18 @@ import (
 )
 
 // Options is everything Run needs. Nothing is read from the process (no
-// os.Args, no working directory, no global state), so callers such as tests
-// can run several engines at once.
+// os.Args, no working directory, no environment, no global state), so callers
+// such as tests can run several engines at once.
 type Options struct {
 	// Dir is the project directory the engine works in.
 	Dir string
 	// Args are the command line arguments after the program name. The
 	// engine ignores them for now.
 	Args []string
+	// Env is the environment of the commands the engine runs, as a list of
+	// "KEY=value" strings. A nil Env means an empty environment: nothing is
+	// inherited from the process.
+	Env []string
 	// Stdout and Stderr receive the engine's output and the output of the
 	// commands it runs.
 	Stdout, Stderr io.Writer

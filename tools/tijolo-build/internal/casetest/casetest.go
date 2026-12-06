@@ -132,7 +132,7 @@ func RunCase(t T, caseDir string, run RunFunc) {
 	}
 
 	var stdout, stderr bytes.Buffer
-	res := run(context.Background(), engine.Options{Dir: workDir, Args: c.Args, Stdout: &stdout, Stderr: &stderr})
+	res := run(context.Background(), engine.Options{Dir: workDir, Args: c.Args, Env: controlledEnv(t.TempDir()), Stdout: &stdout, Stderr: &stderr})
 	wantCode := 0
 	if c.ExitCode != nil {
 		wantCode = *c.ExitCode
@@ -192,6 +192,15 @@ func checkText(t T, stream string, want *Text, got string) {
 			t.Errorf("%s does not contain %q\n%s: %q", stream, s, stream, got)
 		}
 	}
+}
+
+// controlledEnv is the environment the engine's commands get: nothing is
+// inherited from the machine running the tests, so a case behaves the same
+// on every machine. HOME is a directory of its own, outside the run
+// directory, so what a command writes there is not taken for the output of
+// the build.
+func controlledEnv(homeDir string) []string {
+	return []string{"PATH=/usr/local/bin:/usr/bin:/bin", "HOME=" + homeDir, "LC_ALL=C", "TZ=UTC"}
 }
 
 // isDir reports whether path is a directory.
