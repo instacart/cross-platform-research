@@ -15,6 +15,9 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"sort"
+	"strings"
+	"testing"
 
 	"github.com/instacart/go-merrors/merrors"
 	"github.com/instacart/go-testhooks/testhooks"
@@ -26,6 +29,9 @@ import (
 var (
 	copyErrHook = testhooks.NewErrHook()
 	walkErrHook = testhooks.NewErrHook()
+	// reportDiscoverErrHook replaces how RunCases reports a failure to find
+	// the cases, so that a test can observe it instead of failing.
+	reportDiscoverErrHook = testhooks.NewValueHook[func(t *testing.T, err error)]()
 )
 
 // T is the part of *testing.T that RunCase uses. It is an interface so that
@@ -38,6 +44,48 @@ type T interface {
 
 // RunFunc is the engine under test.
 type RunFunc func(ctx context.Context, o engine.Options) engine.Result
+
+// Discover returns the names of the cases in dir: its subdirectories, sorted,
+// except the ones whose name starts with "." or "_" (reserved for shared
+// files). Symlinks are not followed: a symlink to a directory is not a case.
+// It is an error for dir to hold no case at all, so that an empty or
+// misspelled directory cannot make a test pass silently.
+func Discover(dir string) ([]string, error) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, merrors.Wrap(err, merrors.WithMessagef("cannot list the cases in %s", dir))
+	}
+	var names []string
+	for _, e := range entries {
+		if e.IsDir() && !strings.HasPrefix(e.Name(), ".") && !strings.HasPrefix(e.Name(), "_") {
+			names = append(names, e.Name())
+		}
+	}
+	if len(names) == 0 {
+		return nil, merrors.Errorf("no cases found in %s", dir)
+	}
+	sort.Strings(names)
+	return names, nil
+}
+
+// RunCases runs every case found in dir as a parallel subtest named after
+// its directory, so that one case can be run with
+// go test -run 'TestName/case-name'.
+func RunCases(t *testing.T, dir string, run RunFunc) {
+	t.Helper()
+	names, err := Discover(dir)
+	if err != nil {
+		report := reportDiscoverErrHook.Apply(func(t *testing.T, err error) { t.Errorf("%+v", err) })
+		report(t, err)
+		return
+	}
+	for _, name := range names {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			RunCase(t, filepath.Join(dir, name), run)
+		})
+	}
+}
 
 // RunCase runs the case in caseDir: it copies caseDir/input to a temporary
 // directory, runs the engine there and checks that every file of
@@ -74,6 +122,14 @@ func RunCase(t T, caseDir string, run RunFunc) {
 		if err != nil {
 			return merrors.Wrap(err)
 		}
+		if d.Type()&fs.ModeSymlink != 0 {
+			t.Errorf("expected file %s is a symlink; symlinks are not supported yet", filepath.ToSlash(rel))
+			return nil
+		}
+		if link := symlinkIn(workDir, rel); link != "" {
+			t.Errorf("%s is a symlink; symlinks are not supported yet", link)
+			return nil
+		}
 		want, err := os.ReadFile(path)
 		if err != nil {
 			return merrors.Wrap(err)
@@ -92,6 +148,25 @@ func RunCase(t T, caseDir string, run RunFunc) {
 	if err != nil {
 		t.Errorf("cannot compare the output: %+v", err)
 	}
+}
+
+// symlinkIn returns the first component of rel (as a path relative to dir,
+// with forward slashes) that is a symlink in dir, or "" if there is none.
+// Checking every component matters: reading dir/rel would silently follow a
+// symlinked directory in the middle of the path.
+func symlinkIn(dir, rel string) string {
+	parts := strings.Split(filepath.ToSlash(rel), "/")
+	for i := range parts {
+		sub := strings.Join(parts[:i+1], "/")
+		info, err := os.Lstat(filepath.Join(dir, filepath.FromSlash(sub)))
+		if err != nil {
+			return ""
+		}
+		if info.Mode()&fs.ModeSymlink != 0 {
+			return sub
+		}
+	}
+	return ""
 }
 
 // copyTree copies the directory tree under src into the existing directory

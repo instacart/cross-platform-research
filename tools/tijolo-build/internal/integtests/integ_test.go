@@ -10,8 +10,5 @@ import (
 )
 
 func TestIntegration(t *testing.T) {
-	t.Run("copy-a-to-b", func(t *testing.T) {
-		t.Parallel()
-		casetest.RunCase(t, "testdata/copy-a-to-b", engine.Run)
-	})
+	casetest.RunCases(t, "testdata", engine.Run)
 }
