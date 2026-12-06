@@ -49,4 +49,5 @@ go build ./cmd/tj    # builds the tj binary
 go test ./...        # runs the tests
 ```
 
-For now `tj` ignores its arguments and only prints a greeting.
+For now `tj` ignores its arguments and only copies the file `a` to `b` in the current
+directory; this is a placeholder until it reads a configuration file.
