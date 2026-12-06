@@ -26,6 +26,9 @@ var (
 type Options struct {
 	// Dir is the project directory the engine works in.
 	Dir string
+	// Args are the command line arguments after the program name. The
+	// engine ignores them for now.
+	Args []string
 	// Stdout and Stderr receive the engine's output.
 	Stdout, Stderr io.Writer
 }

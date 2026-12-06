@@ -1,0 +1,2 @@
+# the engine copies a to b: with no a it must fail
+exit_code: 1

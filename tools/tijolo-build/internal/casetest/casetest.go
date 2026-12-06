@@ -109,16 +109,19 @@ func RunCase(t T, caseDir string, run RunFunc) {
 	t.Helper()
 	inputDir := filepath.Join(caseDir, "input")
 	outputDir := filepath.Join(caseDir, "output")
-	for _, d := range []string{inputDir, outputDir} {
-		if info, err := os.Stat(d); err != nil || !info.IsDir() {
-			t.Errorf("case %s has no %s directory", caseDir, filepath.Base(d))
-			return
-		}
-	}
-
 	c, err := loadCase(caseDir)
 	if err != nil {
 		t.Errorf("%+v", err)
+		return
+	}
+	if !isDir(inputDir) {
+		t.Errorf("case %s has no input directory", caseDir)
+		return
+	}
+	// output/ holds golden files: it is needed only when the case lists some.
+	hasOutputDir := isDir(outputDir)
+	if !hasOutputDir && len(c.OutputsMatching) > 0 {
+		t.Errorf("case %s has no output directory, which its outputs_matching needs", caseDir)
 		return
 	}
 
@@ -129,9 +132,13 @@ func RunCase(t T, caseDir string, run RunFunc) {
 	}
 
 	var stdout, stderr bytes.Buffer
-	res := run(context.Background(), engine.Options{Dir: workDir, Stdout: &stdout, Stderr: &stderr})
-	if res.ExitCode != 0 {
-		t.Errorf("the engine exited with code %d\nstdout: %s\nstderr: %s", res.ExitCode, stdout.String(), stderr.String())
+	res := run(context.Background(), engine.Options{Dir: workDir, Args: c.Args, Stdout: &stdout, Stderr: &stderr})
+	wantCode := 0
+	if c.ExitCode != nil {
+		wantCode = *c.ExitCode
+	}
+	if res.ExitCode != wantCode {
+		t.Errorf("the engine exited with code %d, want %d\nstdout: %s\nstderr: %s", res.ExitCode, wantCode, stdout.String(), stderr.String())
 	}
 
 	checkInputsUnchanged(t, inputDir, workDir)
@@ -142,8 +149,16 @@ func RunCase(t T, caseDir string, run RunFunc) {
 		checkOutput(t, outputDir, workDir, rel)
 	}
 	checkNoUnexpectedFiles(t, inputDir, workDir, listed, c.Ignore)
+	if hasOutputDir {
+		checkNoUnusedGoldens(t, outputDir, listed)
+	}
+}
 
-	err = walkErrHook.Apply(fs.WalkDir(os.DirFS(outputDir), ".", func(rel string, d fs.DirEntry, err error) error {
+// checkNoUnusedGoldens reports every golden file of outputDir that case.yml
+// does not list.
+func checkNoUnusedGoldens(t T, outputDir string, listed map[string]bool) {
+	t.Helper()
+	err := walkErrHook.Apply(fs.WalkDir(os.DirFS(outputDir), ".", func(rel string, d fs.DirEntry, err error) error {
 		if err != nil || d.IsDir() {
 			return err
 		}
@@ -155,6 +170,12 @@ func RunCase(t T, caseDir string, run RunFunc) {
 	if err != nil {
 		t.Errorf("cannot compare the output: %+v", merrors.Wrap(err))
 	}
+}
+
+// isDir reports whether path is a directory.
+func isDir(path string) bool {
+	info, err := os.Stat(path)
+	return err == nil && info.IsDir()
 }
 
 // checkInputsUnchanged checks that every file of the case's input/ is still

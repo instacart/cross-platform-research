@@ -273,6 +273,48 @@ func TestCasetest(t *testing.T) {
 			assert.Empty(t, rec().errors)
 		})
 
+		t.Run("the engine gets the args of the case and a failure the case expects passes", func(t *testing.T) {
+			RunSetup(t)
+			writeTree(t, filepath.Join(caseDir(), "input"), input)
+			writeTree(t, caseDir(), map[string]string{"case.yml": "args: [build, ':x']\nexit_code: 3\n"})
+			var got []string
+			RunCase(rec(), caseDir(), func(_ context.Context, o engine.Options) engine.Result {
+				got = o.Args
+				return engine.Result{ExitCode: 3}
+			})
+			assert.Equal(t, []string{"build", ":x"}, got)
+			assert.Empty(t, rec().errors)
+		})
+
+		t.Run("a case without output/ is fine when it lists no golden file", func(t *testing.T) {
+			RunSetup(t)
+			writeTree(t, filepath.Join(caseDir(), "input"), input)
+			writeTree(t, caseDir(), map[string]string{"case.yml": "exit_code: 1\n"})
+			RunCase(rec(), caseDir(), func(context.Context, engine.Options) engine.Result {
+				return engine.Result{ExitCode: 1}
+			})
+			assert.Empty(t, rec().errors)
+		})
+
+		t.Run("reports an exit code that is not the expected one", func(t *testing.T) {
+			RunSetup(t)
+			writeTree(t, filepath.Join(caseDir(), "input"), input)
+			writeTree(t, caseDir(), map[string]string{"case.yml": "exit_code: 1\n"})
+			RunCase(rec(), caseDir(), func(_ context.Context, o engine.Options) engine.Result {
+				fmt.Fprintln(o.Stderr, "it worked")
+				return engine.Result{}
+			})
+			require.Len(t, rec().errors, 1)
+			assert.Contains(t, rec().errors[0], "exited with code 0, want 1")
+			assert.Contains(t, rec().errors[0], "it worked")
+		})
+
+		t.Run("a run that must succeed and fails is reported with the expected code 0", func(t *testing.T) {
+			RunSetup(t)
+			run(t, func(context.Context, engine.Options) engine.Result { return engine.Result{ExitCode: 2} })
+			assert.Contains(t, rec().all(), "exited with code 2, want 0")
+		})
+
 		t.Run("reports a golden file that case.yml does not list", func(t *testing.T) {
 			RunSetup(t)
 			output = map[string]string{"b": "hello\n", "extra": "left over\n"}
@@ -331,6 +373,7 @@ func TestCasetest(t *testing.T) {
 		t.Run("reports a case without output", func(t *testing.T) {
 			RunSetup(t)
 			writeTree(t, filepath.Join(caseDir(), "input"), input)
+			writeTree(t, caseDir(), map[string]string{"case.yml": outputsMatching("b")})
 			RunCase(rec(), caseDir(), engineCopyAToB)
 			require.Len(t, rec().errors, 1)
 			assert.Contains(t, rec().errors[0], "has no output directory")
@@ -339,6 +382,7 @@ func TestCasetest(t *testing.T) {
 		t.Run("reports a case without input", func(t *testing.T) {
 			RunSetup(t)
 			writeTree(t, filepath.Join(caseDir(), "output"), output)
+			writeTree(t, caseDir(), map[string]string{"case.yml": outputsMatching("b")})
 			RunCase(rec(), caseDir(), engineCopyAToB)
 			require.Len(t, rec().errors, 1)
 			assert.Contains(t, rec().errors[0], "has no input directory")

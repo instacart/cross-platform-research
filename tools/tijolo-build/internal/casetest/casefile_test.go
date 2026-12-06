@@ -48,6 +48,28 @@ func TestCaseFile(t *testing.T) {
 		assert.Contains(t, fmt.Sprintf("%+v", err), "casefile.go")
 	})
 
+	t.Run("reads args and exit_code", func(t *testing.T) {
+		RunSetup(t)
+		write(t, "args: [build, ':x']\nexit_code: 2\n")
+		c, err := loadCase(dir())
+		require.NoError(t, err)
+		assert.Equal(t, []string{"build", ":x"}, c.Args)
+		require.NotNil(t, c.ExitCode)
+		assert.Equal(t, 2, *c.ExitCode)
+	})
+
+	t.Run("an exit code outside 0 to 255 is an error", func(t *testing.T) {
+		for _, code := range []string{"256", "-1"} {
+			t.Run(code, func(t *testing.T) {
+				RunSetup(t)
+				write(t, "exit_code: "+code+"\n")
+				_, err := loadCase(dir())
+				require.Error(t, err)
+				assert.Contains(t, err.Error(), "exit_code "+code)
+			})
+		}
+	})
+
 	t.Run("an empty file is an error", func(t *testing.T) {
 		RunSetup(t)
 		write(t, "")
@@ -85,7 +107,7 @@ func TestCaseFile(t *testing.T) {
 	})
 
 	t.Run("a case that expects nothing is an error", func(t *testing.T) {
-		for name, content := range map[string]string{"empty list": "outputs_matching: []\n", "null": "outputs_matching:\n", "no field": "{}\n"} {
+		for name, content := range map[string]string{"empty list": "outputs_matching: []\n", "null": "outputs_matching:\n", "no field": "{}\n", "only args": "args: [a]\n"} {
 			t.Run(name, func(t *testing.T) {
 				RunSetup(t)
 				write(t, content)

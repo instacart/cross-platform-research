@@ -20,8 +20,14 @@ import (
 // readCaseErrHook lets a test make reading case.yml fail.
 var readCaseErrHook = testhooks.NewErrHook()
 
-// Case is the content of a case's case.yml: what the run must produce.
+// Case is the content of a case's case.yml: how the engine is run and what
+// the run must produce.
 type Case struct {
+	// Args are the command line arguments given to the engine.
+	Args []string `yaml:"args"`
+	// ExitCode is the exit code the engine must return. When it is not set
+	// the engine must succeed (exit code 0).
+	ExitCode *int `yaml:"exit_code"`
 	// OutputsMatching lists paths (relative to the project directory, with
 	// forward slashes). Each must exist after the run and have the same
 	// content as the file with the same path under the case's output/
@@ -56,8 +62,11 @@ func loadCase(caseDir string) (Case, error) {
 	if err := dec.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
 		return Case{}, merrors.Errorf("%s/case.yml must hold a single YAML document", caseDir)
 	}
-	if len(c.OutputsMatching) == 0 {
-		return Case{}, merrors.Errorf("%s/case.yml expects nothing: outputs_matching is empty", caseDir)
+	if len(c.OutputsMatching) == 0 && c.ExitCode == nil {
+		return Case{}, merrors.Errorf("%s/case.yml expects nothing: set outputs_matching or exit_code", caseDir)
+	}
+	if c.ExitCode != nil && (*c.ExitCode < 0 || *c.ExitCode > 255) {
+		return Case{}, merrors.Errorf("%s/case.yml: exit_code %d must be between 0 and 255", caseDir, *c.ExitCode)
 	}
 	seen := map[string]bool{}
 	for _, p := range c.OutputsMatching {
