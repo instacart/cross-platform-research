@@ -1,0 +1,7 @@
+targets:
+  - name: boom
+    kind: exec
+    command: echo oops >&2; exit 3
+  - name: never
+    kind: exec
+    command: touch never-created

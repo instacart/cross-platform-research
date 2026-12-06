@@ -1,0 +1,7 @@
+targets:
+  - name: first
+    kind: exec
+    command: echo one >> log
+  - name: second
+    kind: exec
+    command: echo two >> log

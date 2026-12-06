@@ -1,0 +1,4 @@
+targets:
+  - name: copy
+    kind: exec
+    command: cp a b

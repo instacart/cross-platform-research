@@ -1,6 +1,5 @@
-# the engine copies a to b: with no a it must fail
 exit_code: 1
 stdout:
   equals: ""
 stderr:
-  contains: ["cannot read a", "$DIR"]
+  contains: ["target copy failed"]

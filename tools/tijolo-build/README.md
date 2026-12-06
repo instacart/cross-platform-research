@@ -49,5 +49,17 @@ go build ./cmd/tj    # builds the tj binary
 go test ./...        # runs the tests
 ```
 
-For now `tj` ignores its arguments and only copies the file `a` to `b` in the current
-directory; this is a placeholder until it reads a configuration file.
+## Using it
+
+`tj` reads `tijolo-build.yml` in the current directory and runs its targets in the order
+of the file, stopping at the first one that fails. For now there is one kind of target,
+`exec`, which runs a shell command in the project directory:
+
+```yaml
+targets:
+  - name: hello
+    kind: exec
+    command: echo hello from tj
+```
+
+`tj` ignores its command line arguments for now.

@@ -6,18 +6,6 @@ import (
 	"context"
 	"fmt"
 	"io"
-	"os"
-	"path/filepath"
-
-	"github.com/instacart/go-merrors/merrors"
-	"github.com/instacart/go-testhooks/testhooks"
-)
-
-// Hooks that tests use to make file operation failures happen.
-var (
-	statErrHook  = testhooks.NewErrHook()
-	readErrHook  = testhooks.NewErrHook()
-	writeErrHook = testhooks.NewErrHook()
 )
 
 // Options is everything Run needs. Nothing is read from the process (no
@@ -29,7 +17,8 @@ type Options struct {
 	// Args are the command line arguments after the program name. The
 	// engine ignores them for now.
 	Args []string
-	// Stdout and Stderr receive the engine's output.
+	// Stdout and Stderr receive the engine's output and the output of the
+	// commands it runs.
 	Stdout, Stderr io.Writer
 }
 
@@ -39,27 +28,19 @@ type Result struct {
 	ExitCode int
 }
 
-// Run runs the engine. For now it only copies the file a to the file b in
-// o.Dir; this is a placeholder until the engine reads its configuration.
+// Run reads tijolo-build.yml in o.Dir and runs its targets, in the order of
+// the file, stopping at the first one that fails.
 func Run(ctx context.Context, o Options) Result {
-	if err := copyFile(filepath.Join(o.Dir, "a"), filepath.Join(o.Dir, "b")); err != nil {
+	cfg, err := loadConfig(o.Dir)
+	if err != nil {
 		fmt.Fprintf(o.Stderr, "tj: %v\n", err)
 		return Result{ExitCode: 1}
 	}
+	for _, target := range cfg.Targets {
+		if err := runTarget(ctx, o, target); err != nil {
+			fmt.Fprintf(o.Stderr, "tj: %v\n", err)
+			return Result{ExitCode: 1}
+		}
+	}
 	return Result{}
-}
-
-func copyFile(from, to string) error {
-	info, err := os.Stat(from)
-	if err = statErrHook.Apply(err); err != nil {
-		return merrors.Wrap(err, merrors.WithMessagef("cannot read %s", filepath.Base(from)))
-	}
-	data, err := os.ReadFile(from)
-	if err = readErrHook.Apply(err); err != nil {
-		return merrors.Wrap(err, merrors.WithMessagef("cannot read %s", filepath.Base(from)))
-	}
-	if err := writeErrHook.Apply(os.WriteFile(to, data, info.Mode().Perm())); err != nil {
-		return merrors.Wrap(err, merrors.WithMessagef("cannot write %s", filepath.Base(to)))
-	}
-	return nil
 }
