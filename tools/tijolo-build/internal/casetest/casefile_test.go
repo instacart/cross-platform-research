@@ -104,6 +104,35 @@ func TestCaseFile(t *testing.T) {
 		assert.Contains(t, err.Error(), "single YAML document")
 	})
 
+	t.Run("reads ignore and checks its paths", func(t *testing.T) {
+		RunSetup(t)
+		write(t, "outputs_matching:\n  - b\nignore:\n  - state\n  - log.txt\n")
+		c, err := loadCase(dir())
+		require.NoError(t, err)
+		assert.Equal(t, []string{"state", "log.txt"}, c.Ignore)
+
+		write(t, "outputs_matching:\n  - b\nignore:\n  - ../x\n")
+		_, err = loadCase(dir())
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "ignore")
+	})
+
+	t.Run("ignore: a duplicate or a path that covers a listed output is an error", func(t *testing.T) {
+		for name, content := range map[string]string{
+			"duplicate":     "outputs_matching:\n  - b\nignore:\n  - x\n  - x\n",
+			"covers a file": "outputs_matching:\n  - dir/b\nignore:\n  - dir\n",
+			"same file":     "outputs_matching:\n  - b\nignore:\n  - b\n",
+		} {
+			t.Run(name, func(t *testing.T) {
+				RunSetup(t)
+				write(t, content)
+				_, err := loadCase(dir())
+				require.Error(t, err)
+				assert.Contains(t, err.Error(), "ignore")
+			})
+		}
+	})
+
 	t.Run("listing a path twice is an error", func(t *testing.T) {
 		RunSetup(t)
 		write(t, "outputs_matching:\n  - b\n  - b\n")

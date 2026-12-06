@@ -7,9 +7,10 @@
 // the run must produce: the paths listed in outputs_matching must exist
 // afterwards with the same content as the golden file with the same path. A
 // golden file that case.yml does not list is an error, and so is an input
-// file that the run edits, deletes or whose permissions it changes. The
-// engine never runs on the case itself: input/ is copied into a fresh
-// temporary directory first.
+// file that the run edits, deletes or whose permissions it changes. A file
+// the run creates that is neither an input, nor listed in outputs_matching,
+// nor covered by ignore is an error too. The engine never runs on the case
+// itself: input/ is copied into a fresh temporary directory first.
 package casetest
 
 import (
@@ -140,6 +141,7 @@ func RunCase(t T, caseDir string, run RunFunc) {
 		listed[rel] = true
 		checkOutput(t, outputDir, workDir, rel)
 	}
+	checkNoUnexpectedFiles(t, inputDir, workDir, listed, c.Ignore)
 
 	err = walkErrHook.Apply(fs.WalkDir(os.DirFS(outputDir), ".", func(rel string, d fs.DirEntry, err error) error {
 		if err != nil || d.IsDir() {
@@ -194,6 +196,53 @@ func checkInputsUnchanged(t T, inputDir, workDir string) {
 	if err != nil {
 		t.Errorf("cannot check the inputs: %+v", merrors.Wrap(err))
 	}
+}
+
+// checkNoUnexpectedFiles reports every file (or symlink) of the run directory
+// that is not an input, not listed and not under an ignored path. Empty
+// directories are not files and are not reported.
+func checkNoUnexpectedFiles(t T, inputDir, workDir string, listed map[string]bool, ignore []string) {
+	t.Helper()
+	allowed := map[string]bool{}
+	for rel := range listed {
+		allowed[rel] = true
+	}
+	inputs := os.DirFS(inputDir)
+	err := fs.WalkDir(inputs, ".", func(rel string, d fs.DirEntry, err error) error {
+		if err == nil && !d.IsDir() {
+			allowed[rel] = true
+		}
+		return err
+	})
+	if err != nil {
+		t.Errorf("cannot list the inputs: %+v", merrors.Wrap(err))
+		return
+	}
+	err = fs.WalkDir(os.DirFS(workDir), ".", func(rel string, d fs.DirEntry, err error) error {
+		if d != nil && d.IsDir() && rel != "." && ignored(rel, ignore) {
+			return fs.SkipDir // not looked at: it may be big or unreadable
+		}
+		if err != nil || d.IsDir() {
+			return err
+		}
+		if !allowed[rel] && !ignored(rel, ignore) {
+			t.Errorf("unexpected file %s: it is not an input and not listed in case.yml (list it in outputs_matching, or in ignore)", rel)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Errorf("cannot look for unexpected files: %+v", merrors.Wrap(err))
+	}
+}
+
+// ignored reports whether rel is one of the ignored paths or is under one.
+func ignored(rel string, ignore []string) bool {
+	for _, p := range ignore {
+		if rel == p || strings.HasPrefix(rel, p+"/") {
+			return true
+		}
+	}
+	return false
 }
 
 // checkOutput checks that the file rel of the run directory has the content

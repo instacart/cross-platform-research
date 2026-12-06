@@ -27,6 +27,11 @@ type Case struct {
 	// content as the file with the same path under the case's output/
 	// directory.
 	OutputsMatching []string `yaml:"outputs_matching"`
+	// Ignore lists paths (files, or directories with everything under them)
+	// that the run may create without them being checked. Any other file the
+	// run creates, that is neither an input nor listed in OutputsMatching, is
+	// an error.
+	Ignore []string `yaml:"ignore"`
 }
 
 // loadCase reads and checks caseDir/case.yml. Unknown fields are an error,
@@ -63,6 +68,21 @@ func loadCase(caseDir string) (Case, error) {
 			return Case{}, merrors.Errorf("%s/case.yml: outputs_matching lists %s twice", caseDir, p)
 		}
 		seen[p] = true
+	}
+	seenIgnore := map[string]bool{}
+	for _, p := range c.Ignore {
+		if err := checkPath(p); err != nil {
+			return Case{}, merrors.Wrap(err, merrors.WithMessagef("%s/case.yml: ignore", caseDir))
+		}
+		if seenIgnore[p] {
+			return Case{}, merrors.Errorf("%s/case.yml: ignore lists %s twice", caseDir, p)
+		}
+		seenIgnore[p] = true
+		for _, q := range c.OutputsMatching {
+			if ignored(q, []string{p}) {
+				return Case{}, merrors.Errorf("%s/case.yml: ignore %s covers %s, which outputs_matching lists and checks", caseDir, p, q)
+			}
+		}
 	}
 	return c, nil
 }

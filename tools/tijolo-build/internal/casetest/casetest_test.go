@@ -210,6 +210,62 @@ func TestCasetest(t *testing.T) {
 			assert.Equal(t, "input file a was replaced by a symlink (a) during the run", rec().errors[0])
 		})
 
+		t.Run("reports a file that is neither an input nor listed", func(t *testing.T) {
+			RunSetup(t)
+			run(t, func(ctx context.Context, o engine.Options) engine.Result {
+				require.NoError(t, os.MkdirAll(filepath.Join(o.Dir, "state", "cache"), 0o755))
+				require.NoError(t, os.WriteFile(filepath.Join(o.Dir, "state", "cache", "leftover"), []byte("x"), 0o644))
+				require.NoError(t, os.Mkdir(filepath.Join(o.Dir, "empty-dir"), 0o755))
+				return engineCopyAToB(ctx, o)
+			})
+			require.Len(t, rec().errors, 1)
+			assert.Contains(t, rec().errors[0], "unexpected file state/cache/leftover")
+			assert.Contains(t, rec().errors[0], "outputs_matching")
+		})
+
+		t.Run("files under an ignored path and ignored files are allowed", func(t *testing.T) {
+			RunSetup(t)
+			writeCase(t, caseDir(), input, output)
+			writeTree(t, caseDir(), map[string]string{"case.yml": outputsMatching("b") + "ignore:\n  - state\n  - log.txt\n"})
+			RunCase(rec(), caseDir(), func(ctx context.Context, o engine.Options) engine.Result {
+				require.NoError(t, os.MkdirAll(filepath.Join(o.Dir, "state", "cache"), 0o755))
+				require.NoError(t, os.WriteFile(filepath.Join(o.Dir, "state", "cache", "leftover"), []byte("x"), 0o644))
+				require.NoError(t, os.WriteFile(filepath.Join(o.Dir, "log.txt"), []byte("x"), 0o644))
+				return engineCopyAToB(ctx, o)
+			})
+			assert.Empty(t, rec().errors)
+		})
+
+		t.Run("an ignored directory is not looked into", func(t *testing.T) {
+			if os.Geteuid() == 0 {
+				t.Skip("permissions do not apply to root")
+			}
+			RunSetup(t)
+			writeCase(t, caseDir(), input, output)
+			writeTree(t, caseDir(), map[string]string{"case.yml": outputsMatching("b") + "ignore:\n  - cache\n"})
+			var locked string
+			RunCase(rec(), caseDir(), func(ctx context.Context, o engine.Options) engine.Result {
+				locked = filepath.Join(o.Dir, "cache", "locked")
+				require.NoError(t, os.MkdirAll(locked, 0o755))
+				require.NoError(t, os.Chmod(locked, 0))
+				return engineCopyAToB(ctx, o)
+			})
+			t.Cleanup(func() { _ = os.Chmod(locked, 0o755) })
+			assert.Empty(t, rec().errors)
+		})
+
+		t.Run("an ignored directory does not hide a sibling with a similar name", func(t *testing.T) {
+			RunSetup(t)
+			writeCase(t, caseDir(), input, output)
+			writeTree(t, caseDir(), map[string]string{"case.yml": outputsMatching("b") + "ignore:\n  - state\n"})
+			RunCase(rec(), caseDir(), func(ctx context.Context, o engine.Options) engine.Result {
+				require.NoError(t, os.WriteFile(filepath.Join(o.Dir, "state2"), []byte("x"), 0o644))
+				return engineCopyAToB(ctx, o)
+			})
+			require.Len(t, rec().errors, 1)
+			assert.Contains(t, rec().errors[0], "unexpected file state2")
+		})
+
 		t.Run("an engine that leaves the inputs alone passes", func(t *testing.T) {
 			RunSetup(t)
 			input = map[string]string{"a": "hello\n", "dir/c": "keep\n"}
@@ -308,8 +364,7 @@ func TestCasetest(t *testing.T) {
 				require.NoError(t, os.WriteFile(filepath.Join(o.Dir, "dir"), []byte("x"), 0o644))
 				return engine.Result{}
 			})
-			require.Len(t, rec().errors, 1)
-			assert.Contains(t, rec().errors[0], "cannot read dir/b")
+			assert.Contains(t, rec().all(), "cannot read dir/b")
 		})
 
 		t.Run("reports an input that cannot be copied", func(t *testing.T) {
@@ -499,8 +554,7 @@ func TestCasetest(t *testing.T) {
 				require.NoError(t, os.Symlink("real", filepath.Join(o.Dir, "dir")))
 				return engine.Result{}
 			})
-			require.Len(t, rec().errors, 1)
-			assert.Equal(t, "dir is a symlink; symlinks are not supported yet", rec().errors[0])
+			assert.Contains(t, rec().errors, "dir is a symlink; symlinks are not supported yet")
 		})
 
 		t.Run("an expected file that is a symlink is reported", func(t *testing.T) {
