@@ -309,6 +309,46 @@ func TestCasetest(t *testing.T) {
 			assert.Contains(t, rec().errors[0], "it worked")
 		})
 
+		t.Run("stdout and stderr are checked, with the run directory as $DIR", func(t *testing.T) {
+			RunSetup(t)
+			writeTree(t, filepath.Join(caseDir(), "input"), input)
+			writeTree(t, caseDir(), map[string]string{"case.yml": "stdout:\n  equals: \"done\\n\"\nstderr:\n  contains: [\"at $DIR/a\", \"warning\"]\n"})
+			RunCase(rec(), caseDir(), func(_ context.Context, o engine.Options) engine.Result {
+				fmt.Fprintln(o.Stdout, "done")
+				fmt.Fprintf(o.Stderr, "warning: problem at %s\n", filepath.Join(o.Dir, "a"))
+				return engine.Result{}
+			})
+			assert.Empty(t, rec().errors)
+		})
+
+		t.Run("reports a stdout that differs and a stderr that misses a string", func(t *testing.T) {
+			RunSetup(t)
+			writeTree(t, filepath.Join(caseDir(), "input"), input)
+			writeTree(t, caseDir(), map[string]string{"case.yml": "stdout:\n  equals: \"done\\n\"\nstderr:\n  contains: [\"warning\"]\n"})
+			RunCase(rec(), caseDir(), func(_ context.Context, o engine.Options) engine.Result {
+				fmt.Fprintln(o.Stdout, "almost done")
+				fmt.Fprintln(o.Stderr, "all fine")
+				return engine.Result{}
+			})
+			require.Len(t, rec().errors, 2)
+			assert.Contains(t, rec().errors[0], "stdout differs")
+			assert.Contains(t, rec().errors[0], `want: "done\n"`)
+			assert.Contains(t, rec().errors[0], `got: "almost done\n"`)
+			assert.Contains(t, rec().errors[1], `stderr does not contain "warning"`)
+		})
+
+		t.Run("an empty equals says that nothing must be printed", func(t *testing.T) {
+			RunSetup(t)
+			writeTree(t, filepath.Join(caseDir(), "input"), input)
+			writeTree(t, caseDir(), map[string]string{"case.yml": "stdout:\n  equals: \"\"\n"})
+			RunCase(rec(), caseDir(), func(_ context.Context, o engine.Options) engine.Result {
+				fmt.Fprintln(o.Stdout, "noise")
+				return engine.Result{}
+			})
+			require.Len(t, rec().errors, 1)
+			assert.Contains(t, rec().errors[0], "stdout differs")
+		})
+
 		t.Run("a run that must succeed and fails is reported with the expected code 0", func(t *testing.T) {
 			RunSetup(t)
 			run(t, func(context.Context, engine.Options) engine.Result { return engine.Result{ExitCode: 2} })

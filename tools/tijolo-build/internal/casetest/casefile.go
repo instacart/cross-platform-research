@@ -10,6 +10,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"sort"
 	"strings"
 
 	"github.com/instacart/go-merrors/merrors"
@@ -20,6 +21,15 @@ import (
 // readCaseErrHook lets a test make reading case.yml fail.
 var readCaseErrHook = testhooks.NewErrHook()
 
+// Text says what the engine must have printed on a stream. Both checks apply
+// when both are set.
+type Text struct {
+	// Equals is the exact text.
+	Equals *string `yaml:"equals"`
+	// Contains lists strings that must all appear in the text.
+	Contains []string `yaml:"contains"`
+}
+
 // Case is the content of a case's case.yml: how the engine is run and what
 // the run must produce.
 type Case struct {
@@ -28,6 +38,10 @@ type Case struct {
 	// ExitCode is the exit code the engine must return. When it is not set
 	// the engine must succeed (exit code 0).
 	ExitCode *int `yaml:"exit_code"`
+	// Stdout and Stderr, when set, are checked against what the engine
+	// printed, with the run directory written as $DIR.
+	Stdout *Text `yaml:"stdout"`
+	Stderr *Text `yaml:"stderr"`
 	// OutputsMatching lists paths (relative to the project directory, with
 	// forward slashes). Each must exist after the run and have the same
 	// content as the file with the same path under the case's output/
@@ -62,8 +76,39 @@ func loadCase(caseDir string) (Case, error) {
 	if err := dec.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
 		return Case{}, merrors.Errorf("%s/case.yml must hold a single YAML document", caseDir)
 	}
-	if len(c.OutputsMatching) == 0 && c.ExitCode == nil {
-		return Case{}, merrors.Errorf("%s/case.yml expects nothing: set outputs_matching or exit_code", caseDir)
+	// A key with no value decodes like an absent key, which would let a mistake check nothing.
+	var raw map[string]any
+	if err := yaml.Unmarshal(data, &raw); err != nil {
+		return Case{}, merrors.Wrap(err, merrors.WithMessagef("cannot read %s/case.yml", caseDir))
+	}
+	keys := make([]string, 0, len(raw))
+	for k := range raw {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		if raw[k] == nil {
+			return Case{}, merrors.Errorf("%s/case.yml: %s has no value", caseDir, k)
+		}
+	}
+	if len(c.OutputsMatching) == 0 && c.ExitCode == nil && c.Stdout == nil && c.Stderr == nil {
+		return Case{}, merrors.Errorf("%s/case.yml expects nothing: set outputs_matching, exit_code, stdout or stderr", caseDir)
+	}
+	for _, stream := range []struct {
+		name string
+		text *Text
+	}{{"stdout", c.Stdout}, {"stderr", c.Stderr}} {
+		if stream.text == nil {
+			continue
+		}
+		if stream.text.Equals == nil && len(stream.text.Contains) == 0 {
+			return Case{}, merrors.Errorf("%s/case.yml: %s needs equals or contains", caseDir, stream.name)
+		}
+		for _, want := range stream.text.Contains {
+			if want == "" {
+				return Case{}, merrors.Errorf("%s/case.yml: %s contains an empty string, which every text contains", caseDir, stream.name)
+			}
+		}
 	}
 	if c.ExitCode != nil && (*c.ExitCode < 0 || *c.ExitCode > 255) {
 		return Case{}, merrors.Errorf("%s/case.yml: exit_code %d must be between 0 and 255", caseDir, *c.ExitCode)

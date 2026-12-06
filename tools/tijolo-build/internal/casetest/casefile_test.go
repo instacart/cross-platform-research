@@ -58,6 +58,44 @@ func TestCaseFile(t *testing.T) {
 		assert.Equal(t, 2, *c.ExitCode)
 	})
 
+	t.Run("reads stdout and stderr", func(t *testing.T) {
+		RunSetup(t)
+		write(t, "stdout:\n  equals: \"hello\\n\"\nstderr:\n  contains: [a, b]\n")
+		c, err := loadCase(dir())
+		require.NoError(t, err)
+		require.NotNil(t, c.Stdout)
+		require.NotNil(t, c.Stderr)
+		require.NotNil(t, c.Stdout.Equals)
+		assert.Equal(t, "hello\n", *c.Stdout.Equals)
+		assert.Equal(t, []string{"a", "b"}, c.Stderr.Contains)
+	})
+
+	t.Run("stdout or stderr without equals or contains, or with an empty string, is an error", func(t *testing.T) {
+		for name, tc := range map[string]struct{ content, want string }{
+			"nothing set":    {"exit_code: 0\nstdout: {}\n", "stdout needs equals or contains"},
+			"null value":     {"exit_code: 0\nstdout:\n", "stdout has no value"},
+			"null stderr":    {"exit_code: 0\nstderr: null\n", "stderr has no value"},
+			"empty contains": {"stderr:\n  contains: [\"\"]\n", "stderr contains an empty string"},
+			"unknown key":    {"stdout:\n  equal: x\n", "field equal not found"},
+		} {
+			t.Run(name, func(t *testing.T) {
+				RunSetup(t)
+				write(t, tc.content)
+				_, err := loadCase(dir())
+				require.Error(t, err)
+				assert.Contains(t, err.Error(), tc.want)
+			})
+		}
+	})
+
+	t.Run("a key without a value is an error", func(t *testing.T) {
+		RunSetup(t)
+		write(t, "exit_code: 1\noutputs_matching:\n")
+		_, err := loadCase(dir())
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "outputs_matching has no value")
+	})
+
 	t.Run("an exit code outside 0 to 255 is an error", func(t *testing.T) {
 		for _, code := range []string{"256", "-1"} {
 			t.Run(code, func(t *testing.T) {
@@ -107,7 +145,7 @@ func TestCaseFile(t *testing.T) {
 	})
 
 	t.Run("a case that expects nothing is an error", func(t *testing.T) {
-		for name, content := range map[string]string{"empty list": "outputs_matching: []\n", "null": "outputs_matching:\n", "no field": "{}\n", "only args": "args: [a]\n"} {
+		for name, content := range map[string]string{"empty list": "outputs_matching: []\n", "no field": "{}\n", "only args": "args: [a]\n"} {
 			t.Run(name, func(t *testing.T) {
 				RunSetup(t)
 				write(t, content)

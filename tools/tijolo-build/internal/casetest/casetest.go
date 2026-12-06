@@ -137,9 +137,14 @@ func RunCase(t T, caseDir string, run RunFunc) {
 	if c.ExitCode != nil {
 		wantCode = *c.ExitCode
 	}
+	// What the engine printed, with the run directory (different every time) written as $DIR.
+	gotStdout := strings.ReplaceAll(stdout.String(), workDir, "$DIR")
+	gotStderr := strings.ReplaceAll(stderr.String(), workDir, "$DIR")
 	if res.ExitCode != wantCode {
-		t.Errorf("the engine exited with code %d, want %d\nstdout: %s\nstderr: %s", res.ExitCode, wantCode, stdout.String(), stderr.String())
+		t.Errorf("the engine exited with code %d, want %d\nstdout: %s\nstderr: %s", res.ExitCode, wantCode, gotStdout, gotStderr)
 	}
+	checkText(t, "stdout", c.Stdout, gotStdout)
+	checkText(t, "stderr", c.Stderr, gotStderr)
 
 	checkInputsUnchanged(t, inputDir, workDir)
 
@@ -169,6 +174,23 @@ func checkNoUnusedGoldens(t T, outputDir string, listed map[string]bool) {
 	}))
 	if err != nil {
 		t.Errorf("cannot compare the output: %+v", merrors.Wrap(err))
+	}
+}
+
+// checkText checks what the engine printed on a stream against what the case
+// expects, if it expects anything.
+func checkText(t T, stream string, want *Text, got string) {
+	t.Helper()
+	if want == nil {
+		return
+	}
+	if want.Equals != nil && got != *want.Equals {
+		t.Errorf("%s differs\nwant: %q\n got: %q", stream, *want.Equals, got)
+	}
+	for _, s := range want.Contains {
+		if !strings.Contains(got, s) {
+			t.Errorf("%s does not contain %q\n%s: %q", stream, s, stream, got)
+		}
 	}
 }
 
