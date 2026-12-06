@@ -39,3 +39,14 @@ on multiple platforms using each platform's own tooling (for example Xcode, Grad
 the usual web and server toolchains), so we want to explore whether a build orchestrator
 can play nicer with the native tooling of each platform, while keeping the benefits of
 caching and reproducibility where we can.
+
+## Building and testing
+
+From this directory:
+
+```
+go build ./cmd/tj    # builds the tj binary
+go test ./...        # runs the tests
+```
+
+For now `tj` ignores its arguments and only prints a greeting.
