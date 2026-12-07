@@ -20,6 +20,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -153,7 +154,7 @@ func RunCase(t T, caseDir string, run RunFunc) {
 		listed[rel] = true
 		checkOutput(t, outputDir, workDir, rel)
 	}
-	checkNoUnexpectedFiles(t, inputDir, workDir, listed, c.Ignore)
+	checkNoUnexpectedFiles(t, inputDir, workDir, listed, append(slices.Clone(c.Ignore), alwaysIgnored...))
 	if hasOutputDir {
 		checkNoUnusedGoldens(t, outputDir, listed)
 	}
@@ -249,6 +250,11 @@ func checkInputsUnchanged(t T, inputDir, workDir string) {
 		t.Errorf("cannot check the inputs: %+v", merrors.Wrap(err))
 	}
 }
+
+// alwaysIgnored are files that the engine creates by design in every project
+// it builds, so no case has to mention them. A case can still list one in
+// outputs_matching to check its content.
+var alwaysIgnored = []string{"tj-out/.gitignore"}
 
 // checkNoUnexpectedFiles reports every file (or symlink) of the run directory
 // that is not an input, not listed and not under an ignored path. Empty

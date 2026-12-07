@@ -102,6 +102,44 @@ func TestExec(t *testing.T) {
 		assert.Equal(t, os.FileMode(0o755), info.Mode().Perm(), "the output directory is not left private (0700) by the staging directory")
 	})
 
+	t.Run("tj-out ignores itself for git, and a file that is already there is left alone", func(t *testing.T) {
+		RunSetup(t)
+		ignoreFile := filepath.Join(dir(), "tj-out", ".gitignore")
+
+		require.NoError(t, runSpec(&execSpec{Command: "echo x > f", Outputs: []string{"f"}}))
+		got, err := os.ReadFile(ignoreFile)
+		require.NoError(t, err)
+		assert.Equal(t, "*\n", string(got))
+
+		require.NoError(t, os.WriteFile(ignoreFile, []byte("# mine\n"), 0o644))
+		require.NoError(t, runSpec(&execSpec{Command: "echo y > f", Outputs: []string{"f"}}))
+		got, err = os.ReadFile(ignoreFile)
+		require.NoError(t, err)
+		assert.Equal(t, "# mine\n", string(got))
+	})
+
+	t.Run("a target without outputs, or whose command fails, does not create tj-out", func(t *testing.T) {
+		RunSetup(t)
+
+		require.NoError(t, runExecTarget("true"))
+		require.Error(t, runSpec(&execSpec{Command: "exit 1", Outputs: []string{"out"}}))
+
+		assert.NoDirExists(t, filepath.Join(dir(), "tj-out"))
+	})
+
+	t.Run("the ignore file exists before anything is written under tj-out, also when collecting fails", func(t *testing.T) {
+		RunSetup(t)
+
+		require.Error(t, runSpec(&execSpec{Command: "true", Outputs: []string{"missing"}}))
+
+		got, err := os.ReadFile(filepath.Join(dir(), "tj-out", ".gitignore"))
+		require.NoError(t, err)
+		assert.Equal(t, "*\n", string(got))
+		entries, err := os.ReadDir(filepath.Join(dir(), "tj-out"))
+		require.NoError(t, err)
+		assert.Len(t, entries, 1, "only the ignore file: no staging directory is left")
+	})
+
 	t.Run("a run replaces what an earlier run left in tj-out", func(t *testing.T) {
 		RunSetup(t)
 		writeProject(t, "tj-out/t/stale", "old\n")
@@ -199,7 +237,11 @@ func TestExec(t *testing.T) {
 		assert.NoFileExists(t, filepath.Join(dir(), "tj-out", "t", "one"))
 		entries, readErr := os.ReadDir(filepath.Join(dir(), "tj-out"))
 		require.NoError(t, readErr)
-		assert.Len(t, entries, 1, "no staging directory is left")
+		var names []string
+		for _, e := range entries {
+			names = append(names, e.Name())
+		}
+		assert.ElementsMatch(t, []string{".gitignore", "t"}, names, "no staging directory is left")
 	})
 
 	t.Run("symlinks are rejected, also as the declared path itself and on the way to it", func(t *testing.T) {

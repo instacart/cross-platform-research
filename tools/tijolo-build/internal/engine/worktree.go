@@ -82,6 +82,10 @@ func extractOutputs(worktree, projectDir, target string, outputs []string) error
 	if err := os.MkdirAll(outRoot, 0o755); err != nil {
 		return merrors.Wrap(err)
 	}
+	// Before anything is written under tj-out, so git never sees the outputs or the staging directory.
+	if err := ensureIgnoreFile(outRoot); err != nil {
+		return merrors.Wrap(err)
+	}
 	staging, err := os.MkdirTemp(outRoot, "."+target+"-")
 	if err != nil {
 		return merrors.Wrap(err)
@@ -104,10 +108,29 @@ func extractOutputs(worktree, projectDir, target string, outputs []string) error
 			return err
 		}
 	}
+	// Everything is collected: from here on the new outputs replace the old ones.
 	if err := os.RemoveAll(dst); err != nil {
 		return merrors.Wrap(err)
 	}
 	return merrors.Wrap(os.Rename(staging, dst))
+}
+
+// ensureIgnoreFile makes git ignore the outputs of the build, so that no
+// project has to remember to: tj-out/.gitignore holds a "*" (which also hides
+// the file itself). A file that is already there is left as it is.
+func ensureIgnoreFile(outRoot string) error {
+	f, err := os.OpenFile(filepath.Join(outRoot, ".gitignore"), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
+	if errors.Is(err, fs.ErrExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if _, err := f.WriteString("*\n"); err != nil {
+		_ = f.Close()
+		return err
+	}
+	return f.Close()
 }
 
 // checkSource checks that the declared path rel of root exists and that

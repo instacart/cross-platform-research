@@ -67,8 +67,11 @@ targets:
 The command does not run in the project directory. `tj` makes a private temporary directory
 (`<temp>/tj-<random>/worktree`), copies the declared `inputs` into it, runs the command there
 and, if it succeeds, copies the declared `outputs` to `tj-out/<target>/` in the project
-(replacing what an earlier run left there, and leaving it alone if collecting fails). The command therefore sees only its inputs;
-the project directory is not changed except for `tj-out`. A declared input that does not
+(replacing what an earlier run left there, and leaving it alone if collecting fails).
+The command therefore sees only its inputs;
+the project directory is not changed except for `tj-out`, which ignores itself: `tj` puts a
+`.gitignore` containing `*` in it when it creates it (unless there is one already), so git never
+shows the outputs. A declared input that does not
 exist, or a declared output that the command did not create, is an error. Paths are
 relative to the project (inputs) or to the directory the command runs in (outputs), use
 forward slashes and cannot leave them. Symlinks are not supported yet, and the outputs of a

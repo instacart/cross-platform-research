@@ -278,6 +278,32 @@ func TestCasetest(t *testing.T) {
 			assert.Empty(t, rec().errors)
 		})
 
+		t.Run("the tj-out/.gitignore of the engine is always allowed, and can still be listed", func(t *testing.T) {
+			RunSetup(t)
+			// Not listed or ignored by the case: accepted. A sibling in tj-out is still an unexpected file.
+			writeCase(t, caseDir(), input, output)
+			RunCase(rec(), caseDir(), func(ctx context.Context, o engine.Options) engine.Result {
+				require.NoError(t, os.MkdirAll(filepath.Join(o.Dir, "tj-out"), 0o755))
+				require.NoError(t, os.WriteFile(filepath.Join(o.Dir, "tj-out", ".gitignore"), []byte("*\n"), 0o644))
+				require.NoError(t, os.WriteFile(filepath.Join(o.Dir, "tj-out", "stray"), []byte("x"), 0o644))
+				return engineCopyAToB(ctx, o)
+			})
+			require.Len(t, rec().errors, 1)
+			assert.Contains(t, rec().errors[0], "unexpected file tj-out/stray")
+
+			// Listed, its content is checked like any golden file.
+			rec().errors = nil
+			output = map[string]string{"b": "hello\n", "tj-out/.gitignore": "*\n"}
+			writeCase(t, caseDir(), input, output)
+			RunCase(rec(), caseDir(), func(ctx context.Context, o engine.Options) engine.Result {
+				require.NoError(t, os.MkdirAll(filepath.Join(o.Dir, "tj-out"), 0o755))
+				require.NoError(t, os.WriteFile(filepath.Join(o.Dir, "tj-out", ".gitignore"), []byte("different\n"), 0o644))
+				return engineCopyAToB(ctx, o)
+			})
+			require.Len(t, rec().errors, 1)
+			assert.Contains(t, rec().errors[0], "file tj-out/.gitignore differs")
+		})
+
 		t.Run("an ignored directory does not hide a sibling with a similar name", func(t *testing.T) {
 			RunSetup(t)
 			writeCase(t, caseDir(), input, output)
