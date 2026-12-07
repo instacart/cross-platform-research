@@ -1,0 +1,4 @@
+# src/a.txt is inside src, which is also listed: it would be given twice
+exit_code: 1
+stderr:
+  contains: ["target t: input", "\"src/a.txt\" is inside \"src\", which is also listed"]

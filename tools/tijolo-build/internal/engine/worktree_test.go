@@ -104,6 +104,16 @@ func TestWorktree(t *testing.T) {
 			assert.NoFileExists(t, filepath.Join(worktree(), "secret"), "nothing half copied is left under that name")
 		})
 
+		t.Run("a path that a directory and a file inside it both provide is an error, not an overwrite", func(t *testing.T) {
+			RunSetup(t)
+			write(t, project(), "src/x.txt", "3")
+
+			err := copyInputs(project(), worktree(), []string{"src", "src/x.txt"})
+
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "src/x.txt is given twice")
+		})
+
 		t.Run("something that is not a file or a directory is an error", func(t *testing.T) {
 			RunSetup(t)
 			require.NoError(t, os.MkdirAll(filepath.Join(project(), "src"), 0o755))
@@ -226,6 +236,17 @@ func TestWorktree(t *testing.T) {
 				names = append(names, e.Name())
 			}
 			assert.ElementsMatch(t, []string{".gitignore", "t"}, names, "the staging directory was cleaned up")
+		})
+
+		t.Run("two outputs that give the same file are an error, as a safety net behind the config check", func(t *testing.T) {
+			RunSetup(t)
+			write(t, worktree(), "dist/all.txt", "x")
+
+			err := extractOutputs(worktree(), project(), "t", []string{"dist", "dist/all.txt"})
+
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "dist/all.txt is given twice")
+			assert.NoDirExists(t, filepath.Join(out(), "t"))
 		})
 
 		t.Run("a failure to prepare or to move the staging directory is an error", func(t *testing.T) {

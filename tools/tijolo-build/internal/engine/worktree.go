@@ -185,7 +185,12 @@ func copyTree(src fs.FS, rel, dst string) error {
 			if err := copyMkdirErrHook.Apply(os.MkdirAll(filepath.Dir(target), 0o755)); err != nil {
 				return merrors.Wrap(err)
 			}
-			return merrors.Wrap(copyFile(src, path, target, info.Mode().Perm()))
+			if err := copyFile(src, path, target, info.Mode().Perm()); errors.Is(err, fs.ErrExist) {
+				return merrors.Errorf("%s is given twice: two of the declared paths provide it", path)
+			} else if err != nil {
+				return merrors.Wrap(err)
+			}
+			return nil
 		default:
 			return merrors.Errorf("%s is not a regular file or a directory (symlinks are not supported yet)", path)
 		}
@@ -200,7 +205,8 @@ func copyFile(src fs.FS, rel, target string, perm fs.FileMode) (err error) {
 		return err
 	}
 	defer in.Close()
-	out, err := os.OpenFile(target, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, perm)
+	// O_EXCL: two paths that give the same file are a mistake, not something to overwrite.
+	out, err := os.OpenFile(target, os.O_CREATE|os.O_EXCL|os.O_WRONLY, perm)
 	if err = copyOpenErrHook.Apply(err); err != nil {
 		return err
 	}

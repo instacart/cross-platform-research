@@ -201,6 +201,14 @@ func checkExec(t Target) error {
 			}
 			seen[p] = true
 		}
+		// A path inside another one that is listed would be given twice.
+		for _, p := range paths {
+			for _, q := range paths {
+				if strings.HasPrefix(p, q+"/") {
+					return merrors.Errorf("%s: target %s: %s entry %q is inside %q, which is also listed", configFile, t.Name, field, p, q)
+				}
+			}
+		}
 	}
 	return nil
 }

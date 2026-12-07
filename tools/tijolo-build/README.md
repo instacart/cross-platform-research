@@ -74,8 +74,12 @@ the project directory is not changed except for `tj-out`, which ignores itself: 
 shows the outputs. A declared input that does not
 exist, or a declared output that the command did not create, is an error. Paths are
 relative to the project (inputs) or to the directory the command runs in (outputs), use
-forward slashes and cannot leave them. Symlinks are not supported yet, and the outputs of a
-target cannot be used as inputs yet (`inputs` cannot be under `tj-out`).
+forward slashes and cannot leave them. Within **one target**, a path inside another path
+listed in the same field (`src` and `src/x.txt` in `inputs`, `dist` and `dist/all.txt` in
+`outputs`) is an error, and a copy never overwrites a file. Different targets cannot collide
+on their outputs: each has its own worktree and its own `tj-out/<target>/`. Symlinks are not
+supported yet, and the outputs of a target cannot be used as inputs yet (`inputs` cannot be
+under `tj-out`).
 
 The file is checked strictly, and a mistake is reported where it is: syntax errors and unknown fields with their line, the other checks with the name of the target (or its position in the list):
 
