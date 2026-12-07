@@ -176,6 +176,42 @@ func TestCasetest(t *testing.T) {
 			assert.Contains(t, rec().errors[0], `got: "changed\n"`)
 		})
 
+		t.Run("reports an input file that the run made unreadable", func(t *testing.T) {
+			if os.Geteuid() == 0 {
+				t.Skip("permissions do not apply to root")
+			}
+			RunSetup(t)
+			run(t, func(ctx context.Context, o engine.Options) engine.Result {
+				res := engineCopyAToB(ctx, o)
+				require.NoError(t, os.Chmod(filepath.Join(o.Dir, "a"), 0))
+				return res
+			})
+			assert.Contains(t, rec().all(), "cannot read input file a")
+		})
+
+		t.Run("a failure while checking or listing the inputs is reported", func(t *testing.T) {
+			hooks := map[string]struct {
+				hook errInjector
+				want string
+			}{
+				"walking the inputs to compare them": {checkInputsWalkHook, "cannot check the inputs"},
+				"reading an input to compare it":     {readInputErrHook, "cannot check the inputs"},
+				"listing the inputs":                 {listInputsWalkHook, "cannot list the inputs"},
+				"looking for unexpected files":       {unexpectedFilesWalkHook, "cannot look for unexpected files"},
+			}
+			for name, tc := range hooks {
+				t.Run(name, func(t *testing.T) {
+					RunSetup(t)
+					tc.hook.WithError(errors.New("io trouble")).SetupInTest(t)
+
+					run(t, engineCopyAToB)
+
+					assert.Contains(t, rec().all(), tc.want)
+					assert.Contains(t, rec().all(), "io trouble")
+				})
+			}
+		})
+
 		t.Run("reports an input file that the run deleted", func(t *testing.T) {
 			RunSetup(t)
 			input = map[string]string{"a": "hello\n", "other": "x\n"}

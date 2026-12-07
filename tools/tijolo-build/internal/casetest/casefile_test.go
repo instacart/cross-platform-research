@@ -94,6 +94,7 @@ func TestCaseFile(t *testing.T) {
 		_, err := loadCase(dir())
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "outputs_matching has no value")
+		assert.Contains(t, err.Error(), "cannot read")
 	})
 
 	t.Run("an exit code outside 0 to 255 is an error", func(t *testing.T) {
@@ -154,6 +155,28 @@ func TestCaseFile(t *testing.T) {
 				assert.Contains(t, err.Error(), "expects nothing")
 			})
 		}
+	})
+
+	t.Run("a document that is not a mapping is an error", func(t *testing.T) {
+		for name, content := range map[string]string{"a list": "- b\n", "a scalar": "just text\n"} {
+			t.Run(name, func(t *testing.T) {
+				RunSetup(t)
+				write(t, content)
+
+				_, err := loadCase(dir())
+
+				require.Error(t, err)
+				assert.Contains(t, err.Error(), "cannot read")
+			})
+		}
+	})
+
+	t.Run("a broken second YAML document is an error", func(t *testing.T) {
+		RunSetup(t)
+		write(t, "outputs_matching:\n  - b\n---\n[\n")
+		_, err := loadCase(dir())
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "invalid YAML after the first document")
 	})
 
 	t.Run("a second YAML document is an error", func(t *testing.T) {

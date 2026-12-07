@@ -206,6 +206,36 @@ func TestExec(t *testing.T) {
 		assert.True(t, bytes.Equal(big, got))
 	})
 
+	t.Run("an unknown kind is an error", func(t *testing.T) {
+		RunSetup(t)
+
+		err := runTarget(context.Background(), Options{Dir: dir(), TempDir: tempDir()}, Target{Name: "t", Kind: "bogus"})
+
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), `target t has unknown kind "bogus"`)
+	})
+
+	t.Run("a command that cannot be started is an error that says so", func(t *testing.T) {
+		RunSetup(t)
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel() // already cancelled: the command is never started
+
+		err := runExec(ctx, Options{Dir: dir(), TempDir: tempDir(), Env: env, Stdout: &stdout, Stderr: &stderr},
+			Target{Name: "t", Kind: "exec", Spec: &execSpec{Command: "true"}})
+
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "target t: cannot run the command")
+	})
+
+	t.Run("a worktree that cannot be removed is reported on stderr and the run still succeeds", func(t *testing.T) {
+		RunSetup(t)
+		removeWorktreeErrHook.WithError(errors.New("busy")).SetupInTest(t)
+
+		require.NoError(t, runExecTarget("true"))
+
+		assert.Contains(t, stderr.String(), "tj: target t: cannot remove its worktree: busy")
+	})
+
 	t.Run("the outputs of a failing command are not collected", func(t *testing.T) {
 		RunSetup(t)
 

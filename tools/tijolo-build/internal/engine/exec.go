@@ -15,6 +15,9 @@ import (
 // output streams open.
 var waitDelayHook = testhooks.NewValueHook[time.Duration]()
 
+// removeWorktreeErrHook lets a test make the removal of a worktree fail.
+var removeWorktreeErrHook = testhooks.NewErrHook()
+
 // runTarget builds one target with the run function of its kind.
 func runTarget(ctx context.Context, o Options, t Target) error {
 	k, ok := kinds[t.Kind]
@@ -35,7 +38,7 @@ func runExec(ctx context.Context, o Options, t Target) error {
 		return merrors.Wrap(err, merrors.WithMessagef("target %s: cannot make its worktree", t.Name))
 	}
 	defer func() {
-		if err := remove(); err != nil {
+		if err := removeWorktreeErrHook.Apply(remove()); err != nil {
 			fmt.Fprintf(o.Stderr, "tj: target %s: cannot remove its worktree: %v\n", t.Name, err)
 		}
 	}()

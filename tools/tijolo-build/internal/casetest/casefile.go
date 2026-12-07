@@ -54,6 +54,29 @@ type Case struct {
 	Ignore []string `yaml:"ignore"`
 }
 
+// UnmarshalYAML reads a case.yml in one pass: first as a generic map, to
+// reject a key with no value (it would decode like an absent key and let a
+// mistake check nothing), then into the fields of Case, which rejects unknown
+// fields because it goes through the decoder's own unmarshal function.
+func (c *Case) UnmarshalYAML(unmarshal func(any) error) error {
+	var raw map[string]any
+	if err := unmarshal(&raw); err != nil {
+		return err
+	}
+	keys := make([]string, 0, len(raw))
+	for k := range raw {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		if raw[k] == nil {
+			return merrors.Errorf("%s has no value", k)
+		}
+	}
+	type plain Case // without the method, so that this does not call itself
+	return unmarshal((*plain)(c))
+}
+
 // loadCase reads and checks caseDir/case.yml. Unknown fields are an error,
 // so a misspelled field cannot silently check nothing.
 func loadCase(caseDir string) (Case, error) {
@@ -80,21 +103,6 @@ func loadCase(caseDir string) (Case, error) {
 		return Case{}, merrors.Wrap(err, merrors.WithMessagef("invalid YAML after the first document of %s/case.yml", caseDir))
 	default:
 		return Case{}, merrors.Errorf("%s/case.yml must hold a single YAML document", caseDir)
-	}
-	// A key with no value decodes like an absent key, which would let a mistake check nothing.
-	var raw map[string]any
-	if err := yaml.Unmarshal(data, &raw); err != nil {
-		return Case{}, merrors.Wrap(err, merrors.WithMessagef("cannot read %s/case.yml", caseDir))
-	}
-	keys := make([]string, 0, len(raw))
-	for k := range raw {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	for _, k := range keys {
-		if raw[k] == nil {
-			return Case{}, merrors.Errorf("%s/case.yml: %s has no value", caseDir, k)
-		}
 	}
 	if len(c.OutputsMatching) == 0 && c.ExitCode == nil && c.Stdout == nil && c.Stderr == nil {
 		return Case{}, merrors.Errorf("%s/case.yml expects nothing: set outputs_matching, exit_code, stdout or stderr", caseDir)

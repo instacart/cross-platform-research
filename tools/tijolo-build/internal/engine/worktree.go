@@ -9,6 +9,19 @@ import (
 	"strings"
 
 	"github.com/instacart/go-merrors/merrors"
+	"github.com/instacart/go-testhooks/testhooks"
+)
+
+// Hooks that let tests make file operations fail where permissions cannot.
+var (
+	mkWorktreeErrHook   = testhooks.NewErrHook()
+	stagingChmodErrHook = testhooks.NewErrHook()
+	renameErrHook       = testhooks.NewErrHook()
+	ignoreWriteErrHook  = testhooks.NewErrHook()
+	copyInfoErrHook     = testhooks.NewErrHook()
+	copyMkdirErrHook    = testhooks.NewErrHook()
+	copyOpenErrHook     = testhooks.NewErrHook()
+	copyCopyErrHook     = testhooks.NewErrHook()
 )
 
 // outDir is the directory of the project where the outputs of the targets
@@ -29,7 +42,7 @@ func newWorktree(tempDir string) (worktree string, remove func() error, err erro
 	}
 	remove = func() error { return removeTree(root) }
 	worktree = filepath.Join(root, "worktree")
-	if err := os.Mkdir(worktree, 0o755); err != nil {
+	if err := mkWorktreeErrHook.Apply(os.Mkdir(worktree, 0o755)); err != nil {
 		_ = remove()
 		return "", nil, merrors.Wrap(err)
 	}
@@ -92,7 +105,7 @@ func extractOutputs(worktree, projectDir, target string, outputs []string) error
 	}
 	defer os.RemoveAll(staging)
 	// MkdirTemp makes it 0700, and it becomes tj-out/<target>: make it like the directories below it.
-	if err := os.Chmod(staging, 0o755); err != nil {
+	if err := stagingChmodErrHook.Apply(os.Chmod(staging, 0o755)); err != nil {
 		return merrors.Wrap(err)
 	}
 
@@ -112,7 +125,7 @@ func extractOutputs(worktree, projectDir, target string, outputs []string) error
 	if err := os.RemoveAll(dst); err != nil {
 		return merrors.Wrap(err)
 	}
-	return merrors.Wrap(os.Rename(staging, dst))
+	return merrors.Wrap(renameErrHook.Apply(os.Rename(staging, dst)))
 }
 
 // ensureIgnoreFile makes git ignore the outputs of the build, so that no
@@ -126,7 +139,8 @@ func ensureIgnoreFile(outRoot string) error {
 	if err != nil {
 		return err
 	}
-	if _, err := f.WriteString("*\n"); err != nil {
+	_, err = f.WriteString("*\n")
+	if err = ignoreWriteErrHook.Apply(err); err != nil {
 		_ = f.Close()
 		return err
 	}
@@ -161,14 +175,14 @@ func copyTree(src fs.FS, rel, dst string) error {
 		}
 		target := filepath.Join(dst, filepath.FromSlash(path))
 		info, err := d.Info()
-		if err != nil {
+		if err = copyInfoErrHook.Apply(err); err != nil {
 			return merrors.Wrap(err)
 		}
 		switch {
 		case d.IsDir():
 			return merrors.Wrap(os.MkdirAll(target, 0o755))
 		case info.Mode().IsRegular():
-			if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+			if err := copyMkdirErrHook.Apply(os.MkdirAll(filepath.Dir(target), 0o755)); err != nil {
 				return merrors.Wrap(err)
 			}
 			return merrors.Wrap(copyFile(src, path, target, info.Mode().Perm()))
@@ -187,7 +201,7 @@ func copyFile(src fs.FS, rel, target string, perm fs.FileMode) (err error) {
 	}
 	defer in.Close()
 	out, err := os.OpenFile(target, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, perm)
-	if err != nil {
+	if err = copyOpenErrHook.Apply(err); err != nil {
 		return err
 	}
 	defer func() {
@@ -195,7 +209,8 @@ func copyFile(src fs.FS, rel, target string, perm fs.FileMode) (err error) {
 			err = closeErr
 		}
 	}()
-	if _, err := io.Copy(out, in); err != nil {
+	_, err = io.Copy(out, in)
+	if err = copyCopyErrHook.Apply(err); err != nil {
 		return err
 	}
 	return os.Chmod(target, perm) // OpenFile applies the umask

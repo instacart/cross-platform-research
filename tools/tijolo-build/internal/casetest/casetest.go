@@ -44,6 +44,11 @@ var (
 	// Comparing one listed file.
 	readGoldenErrHook = testhooks.NewErrHook()
 	readOutputErrHook = testhooks.NewErrHook()
+	// Checking the inputs and looking for unexpected files.
+	readInputErrHook        = testhooks.NewErrHook()
+	checkInputsWalkHook     = testhooks.NewErrHook()
+	listInputsWalkHook      = testhooks.NewErrHook()
+	unexpectedFilesWalkHook = testhooks.NewErrHook()
 	// reportErrorfHook replaces the function RunCases uses to report a
 	// failure to find the cases, so that a test can observe it instead of
 	// failing. By default it is t.Errorf.
@@ -216,12 +221,12 @@ func isDir(path string) bool {
 func checkInputsUnchanged(t T, inputDir, workDir string) {
 	t.Helper()
 	fsys := os.DirFS(inputDir)
-	err := fs.WalkDir(fsys, ".", func(rel string, d fs.DirEntry, err error) error {
+	err := checkInputsWalkHook.Apply(fs.WalkDir(fsys, ".", func(rel string, d fs.DirEntry, err error) error {
 		if err != nil || d.IsDir() {
 			return err
 		}
 		want, err := fs.ReadFile(fsys, rel)
-		if err != nil {
+		if err = readInputErrHook.Apply(err); err != nil {
 			return merrors.Wrap(err)
 		}
 		if link := symlinkIn(workDir, rel); link != "" {
@@ -245,7 +250,7 @@ func checkInputsUnchanged(t T, inputDir, workDir string) {
 			}
 		}
 		return nil
-	})
+	}))
 	if err != nil {
 		t.Errorf("cannot check the inputs: %+v", merrors.Wrap(err))
 	}
@@ -266,17 +271,17 @@ func checkNoUnexpectedFiles(t T, inputDir, workDir string, listed map[string]boo
 		allowed[rel] = true
 	}
 	inputs := os.DirFS(inputDir)
-	err := fs.WalkDir(inputs, ".", func(rel string, d fs.DirEntry, err error) error {
+	err := listInputsWalkHook.Apply(fs.WalkDir(inputs, ".", func(rel string, d fs.DirEntry, err error) error {
 		if err == nil && !d.IsDir() {
 			allowed[rel] = true
 		}
 		return err
-	})
+	}))
 	if err != nil {
 		t.Errorf("cannot list the inputs: %+v", merrors.Wrap(err))
 		return
 	}
-	err = fs.WalkDir(os.DirFS(workDir), ".", func(rel string, d fs.DirEntry, err error) error {
+	err = unexpectedFilesWalkHook.Apply(fs.WalkDir(os.DirFS(workDir), ".", func(rel string, d fs.DirEntry, err error) error {
 		if d != nil && d.IsDir() && rel != "." && ignored(rel, ignore) {
 			return fs.SkipDir // not looked at: it may be big or unreadable
 		}
@@ -287,7 +292,7 @@ func checkNoUnexpectedFiles(t T, inputDir, workDir string, listed map[string]boo
 			t.Errorf("unexpected file %s: it is not an input and not listed in case.yml (list it in outputs_matching, or in ignore)", rel)
 		}
 		return nil
-	})
+	}))
 	if err != nil {
 		t.Errorf("cannot look for unexpected files: %+v", merrors.Wrap(err))
 	}

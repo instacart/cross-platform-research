@@ -3,6 +3,7 @@
 package engine
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -157,6 +158,27 @@ func TestConfig(t *testing.T) {
 				assert.Contains(t, err.Error(), tc.want)
 			})
 		}
+	})
+
+	t.Run("a tijolo-build.yml that cannot be read is an error", func(t *testing.T) {
+		RunSetup(t)
+		require.NoError(t, os.Mkdir(filepath.Join(dir(), "tijolo-build.yml"), 0o755)) // a directory with that name
+
+		_, err := loadConfig(dir())
+
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "is a directory")
+		assert.NotContains(t, err.Error(), "no tijolo-build.yml in")
+	})
+
+	t.Run("the message of a missing file falls back to the name given when the absolute path is unknown", func(t *testing.T) {
+		RunSetup(t)
+		absErrHook.WithError(errors.New("no current directory")).SetupInTest(t)
+
+		_, err := loadConfig("relative-and-missing")
+
+		require.Error(t, err)
+		assert.Equal(t, "no tijolo-build.yml in relative-and-missing", err.Error())
 	})
 
 	t.Run("a missing file is an error", func(t *testing.T) {

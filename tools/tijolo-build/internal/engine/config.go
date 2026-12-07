@@ -14,6 +14,7 @@ import (
 	"strings"
 
 	"github.com/instacart/go-merrors/merrors"
+	"github.com/instacart/go-testhooks/testhooks"
 	"go.yaml.in/yaml/v3"
 )
 
@@ -120,13 +121,16 @@ func kindNames() string {
 	return strings.Join(names, ", ")
 }
 
+// absErrHook lets a test make finding the absolute path of the directory fail.
+var absErrHook = testhooks.NewErrHook()
+
 // loadConfig reads and checks dir/tijolo-build.yml. Unknown fields are an
 // error, so a misspelled field cannot silently do nothing.
 func loadConfig(dir string) (Config, error) {
 	data, err := os.ReadFile(filepath.Join(dir, configFile))
 	if errors.Is(err, fs.ErrNotExist) {
 		abs, absErr := filepath.Abs(dir) // say which directory, not "."
-		if absErr != nil {
+		if absErr = absErrHook.Apply(absErr); absErr != nil {
 			abs = dir
 		}
 		return Config{}, merrors.Errorf("no %s in %s", configFile, abs)
