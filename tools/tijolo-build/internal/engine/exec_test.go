@@ -29,7 +29,7 @@ func TestExec(t *testing.T) {
 	})
 	runExecTarget := func(command string) error {
 		return runExec(context.Background(), Options{Dir: dir(), Env: env, Stdout: &stdout, Stderr: &stderr},
-			Target{Name: "t", Kind: "exec", Command: command})
+			Target{Name: "t", Kind: "exec", Spec: &execSpec{Command: command}})
 	}
 
 	t.Run("the command runs in the project directory and prints to the engine's streams", func(t *testing.T) {
@@ -76,7 +76,7 @@ func TestExec(t *testing.T) {
 		start := time.Now()
 
 		err := runExec(ctx, Options{Dir: dir(), Env: env, Stdout: &stdout, Stderr: &stderr},
-			Target{Name: "t", Kind: "exec", Command: "sleep 30; echo late"})
+			Target{Name: "t", Kind: "exec", Spec: &execSpec{Command: "sleep 30; echo late"}})
 
 		require.Error(t, err)
 		assert.Less(t, time.Since(start), 10*time.Second)

@@ -13,6 +13,15 @@ import (
 	. "github.com/instacart/go-testsetup/testsetup"
 )
 
+// summary describes the targets of a config as "name kind command".
+func summary(cfg Config) []string {
+	var out []string
+	for _, target := range cfg.Targets {
+		out = append(out, target.Name+" "+target.Kind+" "+target.Spec.(*execSpec).Command)
+	}
+	return out
+}
+
 func TestConfig(t *testing.T) {
 	dir := Let(t, func(t *testing.T) string { return t.TempDir() })
 	write := func(t *testing.T, content string) {
@@ -27,18 +36,98 @@ func TestConfig(t *testing.T) {
 		cfg, err := loadConfig(dir())
 
 		require.NoError(t, err)
-		assert.Equal(t, []Target{{"zebra", "exec", "a"}, {"apple", "exec", "b"}}, cfg.Targets)
+		assert.Equal(t, []string{"zebra exec a", "apple exec b"}, summary(cfg))
+	})
+
+	t.Run("names of letters, digits, - and _ are valid", func(t *testing.T) {
+		RunSetup(t)
+		write(t, "targets:\n  - {name: build-all_2, kind: exec, command: x}\n  - {name: _private, kind: exec, command: y}\n  - {name: 9lives, kind: exec, command: z}\n")
+
+		cfg, err := loadConfig(dir())
+
+		require.NoError(t, err)
+		require.Len(t, cfg.Targets, 3)
+	})
+
+	t.Run("a name that yaml reads as a number is text", func(t *testing.T) {
+		RunSetup(t)
+		write(t, "targets:\n  - {name: 2024, kind: exec, command: x}\n")
+
+		cfg, err := loadConfig(dir())
+
+		require.NoError(t, err)
+		assert.Equal(t, []string{"2024 exec x"}, summary(cfg))
+	})
+
+	t.Run("anchors, aliases and merge keys can repeat settings across targets", func(t *testing.T) {
+		RunSetup(t)
+		write(t, `targets:
+  - &base {name: a, kind: exec, command: one}
+  - {<<: *base, name: b}
+  - {name: c, kind: exec, command: &cmd two}
+  - {name: d, kind: exec, command: *cmd}
+`)
+
+		cfg, err := loadConfig(dir())
+
+		require.NoError(t, err)
+		assert.Equal(t, []string{"a exec one", "b exec one", "c exec two", "d exec two"}, summary(cfg))
+	})
+
+	t.Run("each kind has its own fields: a field of another kind is not allowed", func(t *testing.T) {
+		RunSetup(t)
+		type fakeSpec struct {
+			Base `yaml:",inline"`
+			Path string `yaml:"path"`
+		}
+		kinds["fake"] = kind{
+			newSpec: func() Spec { return &fakeSpec{} },
+			check:   func(Target) error { return nil },
+		}
+		t.Cleanup(func() { delete(kinds, "fake") })
+
+		write(t, "targets:\n  - {name: f, kind: fake, path: x}\n")
+		cfg, err := loadConfig(dir())
+		require.NoError(t, err)
+		assert.Equal(t, "x", cfg.Targets[0].Spec.(*fakeSpec).Path)
+
+		write(t, "targets:\n  - {name: e, kind: exec, command: x, path: y}\n")
+		_, err = loadConfig(dir())
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "line 2: field path not found")
+
+		write(t, "targets:\n  - {name: f, kind: fake, command: x}\n")
+		_, err = loadConfig(dir())
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "line 2: field command not found")
 	})
 
 	t.Run("problems are errors that say what is wrong", func(t *testing.T) {
 		for name, tc := range map[string]struct{ content, want string }{
-			"invalid yaml":         {"targets: [", "cannot read tijolo-build.yml"},
-			"no targets":           {"targets: []\n", "needs a targets list with at least one target"},
-			"targets is a mapping": {"targets: {a: {kind: exec}}\n", "cannot read tijolo-build.yml"},
-			"no name":              {"targets:\n  - {kind: exec, command: x}\n", "target 1 has no name"},
-			"no kind":              {"targets:\n  - {name: a, command: x}\n", "target a has no kind"},
-			"unknown kind":         {"targets:\n  - {name: a, kind: bogus}\n", `target a has unknown kind "bogus"`},
-			"exec without command": {"targets:\n  - {name: a, kind: exec}\n", "target a is of kind exec and needs a command"},
+			"empty file":                   {"", "tijolo-build.yml is empty"},
+			"invalid yaml":                 {"targets: [", "cannot read tijolo-build.yml"},
+			"unknown top field":            {"targets:\n  - {name: a, kind: exec, command: x}\ntarget: []\n", "line 3: field target not found"},
+			"no targets":                   {"targets: []\n", "needs a targets list with at least one target"},
+			"a scalar target":              {"targets: [a]\n", "a target must be a mapping with a name, a kind and the fields of its kind, not a scalar"},
+			"a list as a target":           {"targets:\n  - [x]\n", "not a list"},
+			"a number as the kind":         {"targets:\n  - {name: a, kind: 1}\n", `target a has unknown kind "1"`},
+			"a mapping of targets":         {"targets:\n  a: {kind: exec, command: x}\n", "a mapping where a list is expected"},
+			"two documents":                {"targets:\n  - {name: a, kind: exec, command: x}\n---\nx: y\n", "single YAML document"},
+			"broken second document":       {"targets:\n  - {name: a, kind: exec, command: x}\n---\n[\n", "invalid YAML after the first document"},
+			"unknown field":                {"targets:\n  - {name: a, kind: exec, command: x}\n  - name: b\n    kind: exec\n    comand: y\n", "line 5: field comand not found"},
+			"unknown field via merge":      {"targets:\n  - &base {name: a, kind: exec, comand: x}\n  - {<<: *base, name: b}\n", "field comand not found"},
+			"an anchor that merges itself": {"targets:\n  - &a {name: a, kind: exec, command: x, <<: *a}\n", "contains itself"},
+			"no name":                      {"targets:\n  - {kind: exec, command: x}\n", "target 1 has no name"},
+			"name with a slash":            {"targets:\n  - {name: a/b, kind: exec, command: x}\n", `"a/b" is not a valid target name`},
+			"name with a colon":            {"targets:\n  - {name: 'a:b', kind: exec, command: x}\n", `"a:b" is not a valid target name`},
+			"name with a space":            {"targets:\n  - {name: 'a b', kind: exec, command: x}\n", `"a b" is not a valid target name`},
+			"name with a dot":              {"targets:\n  - {name: a.b, kind: exec, command: x}\n", `"a.b" is not a valid target name`},
+			"name with non-ascii":          {"targets:\n  - {name: caf\u00e9, kind: exec, command: x}\n", "is not a valid target name"},
+			"name starting with a -":       {"targets:\n  - {name: '-x', kind: exec, command: x}\n", `"-x" is not a valid target name`},
+			"duplicate name":               {"targets:\n  - {name: a, kind: exec, command: x}\n  - {name: a, kind: exec, command: y}\n", "target a is defined twice"},
+			"no kind":                      {"targets:\n  - {name: a, command: x}\n", "target a has no kind (known kinds: exec)"},
+			"unknown kind":                 {"targets:\n  - {name: a, kind: bogus}\n", `target a has unknown kind "bogus" (known kinds: exec)`},
+			"exec without command":         {"targets:\n  - {name: a, kind: exec}\n", "target a is of kind exec and needs a command"},
 		} {
 			t.Run(name, func(t *testing.T) {
 				RunSetup(t)

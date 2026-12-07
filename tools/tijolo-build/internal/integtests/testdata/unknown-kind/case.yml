@@ -1,0 +1,3 @@
+exit_code: 1
+stderr:
+  contains: ["target build has unknown kind \"bogus\""]

@@ -14,20 +14,19 @@ import (
 // output streams open.
 var waitDelayHook = testhooks.NewValueHook[time.Duration]()
 
-// runTarget builds one target.
+// runTarget builds one target with the run function of its kind.
 func runTarget(ctx context.Context, o Options, t Target) error {
-	switch t.Kind {
-	case "exec":
-		return runExec(ctx, o, t)
-	default:
+	k, ok := kinds[t.Kind]
+	if !ok {
 		return merrors.Errorf("target %s has unknown kind %q", t.Name, t.Kind)
 	}
+	return k.run(ctx, o, t)
 }
 
 // runExec runs the command of an exec target with the shell, in the project
 // directory, with the environment of the options.
 func runExec(ctx context.Context, o Options, t Target) error {
-	cmd := exec.CommandContext(ctx, "/bin/sh", "-c", t.Command)
+	cmd := exec.CommandContext(ctx, "/bin/sh", "-c", t.Spec.(*execSpec).Command)
 	cmd.Dir = o.Dir
 	cmd.Env = o.Env
 	if cmd.Env == nil {

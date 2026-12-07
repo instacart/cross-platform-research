@@ -62,4 +62,19 @@ targets:
     command: echo hello from tj
 ```
 
+The file is checked strictly, and a mistake is reported where it is: syntax errors and unknown fields with their line, the other checks with the name of the target (or its position in the list):
+
+- unknown fields (at the top level and in a target), a missing or unknown `kind` (the
+  message lists the known kinds) and an `exec` target without a `command` are errors;
+- a target needs a `name` made of letters, digits, `-` and `_` (not starting with `-`), which cannot be used twice;
+- the file holds a single YAML document.
+
+YAML anchors, aliases and merge keys work, so settings can be repeated across targets:
+
+```yaml
+targets:
+  - &base {name: a, kind: exec, command: one}
+  - {<<: *base, name: b}
+```
+
 `tj` ignores its command line arguments for now.

@@ -73,7 +73,12 @@ func loadCase(caseDir string) (Case, error) {
 	} else if err != nil {
 		return Case{}, merrors.Wrap(err, merrors.WithMessagef("cannot read %s/case.yml", caseDir))
 	}
-	if err := dec.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
+	var extra yaml.Node
+	switch err := dec.Decode(&extra); {
+	case errors.Is(err, io.EOF):
+	case err != nil:
+		return Case{}, merrors.Wrap(err, merrors.WithMessagef("invalid YAML after the first document of %s/case.yml", caseDir))
+	default:
 		return Case{}, merrors.Errorf("%s/case.yml must hold a single YAML document", caseDir)
 	}
 	// A key with no value decodes like an absent key, which would let a mistake check nothing.
