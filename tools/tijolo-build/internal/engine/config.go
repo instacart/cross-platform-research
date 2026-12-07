@@ -47,6 +47,14 @@ type execSpec struct {
 	Base `yaml:",inline"`
 	// Command is the shell command.
 	Command string `yaml:"command"`
+	// Inputs are the files and directories of the project the command
+	// needs, relative to the project directory. They are copied into the
+	// directory the command runs in, and nothing else is.
+	Inputs []string `yaml:"inputs"`
+	// Outputs are the files and directories the command must create,
+	// relative to the directory it runs in. They are copied out to
+	// tj-out/<target>/ in the project directory.
+	Outputs []string `yaml:"outputs"`
 }
 
 // Target is one thing to build.
@@ -171,8 +179,24 @@ func checkTarget(t Target) error {
 
 // checkExec checks an exec target.
 func checkExec(t Target) error {
-	if strings.TrimSpace(t.Spec.(*execSpec).Command) == "" {
+	spec := t.Spec.(*execSpec)
+	if strings.TrimSpace(spec.Command) == "" {
 		return merrors.Errorf("%s: target %s is of kind exec and needs a command", configFile, t.Name)
+	}
+	for field, paths := range map[string][]string{"inputs": spec.Inputs, "outputs": spec.Outputs} {
+		seen := map[string]bool{}
+		for _, p := range paths {
+			if p == "." || !fs.ValidPath(p) || strings.Contains(p, `\`) {
+				return merrors.Errorf("%s: target %s: %s entry %q must be a relative path inside the project, written with forward slashes and without . or ..", configFile, t.Name, field, p)
+			}
+			if field == "inputs" && (p == outDir || strings.HasPrefix(p, outDir+"/")) {
+				return merrors.Errorf("%s: target %s: input %q is under %s, where the outputs of the targets are copied; a target cannot use them yet", configFile, t.Name, p, outDir)
+			}
+			if seen[p] {
+				return merrors.Errorf("%s: target %s: %s lists %q twice", configFile, t.Name, field, p)
+			}
+			seen[p] = true
+		}
 	}
 	return nil
 }

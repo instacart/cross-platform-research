@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -20,6 +21,7 @@ import (
 
 func TestExec(t *testing.T) {
 	dir := Let(t, func(t *testing.T) string { return t.TempDir() })
+	tempDir := Let(t, func(t *testing.T) string { return t.TempDir() })
 	var stdout, stderr bytes.Buffer
 	var env []string
 	AddSetup(t, func(t *testing.T) {
@@ -27,21 +29,207 @@ func TestExec(t *testing.T) {
 		stderr.Reset()
 		env = []string{"PATH=/usr/bin:/bin"}
 	})
-	runExecTarget := func(command string) error {
-		return runExec(context.Background(), Options{Dir: dir(), Env: env, Stdout: &stdout, Stderr: &stderr},
-			Target{Name: "t", Kind: "exec", Spec: &execSpec{Command: command}})
+	runSpec := func(spec *execSpec) error {
+		return runExec(context.Background(), Options{Dir: dir(), TempDir: tempDir(), Env: env, Stdout: &stdout, Stderr: &stderr},
+			Target{Name: "t", Kind: "exec", Spec: spec})
+	}
+	runExecTarget := func(command string) error { return runSpec(&execSpec{Command: command}) }
+	writeProject := func(t *testing.T, name, content string) {
+		t.Helper()
+		path := filepath.Join(dir(), filepath.FromSlash(name))
+		require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
+		require.NoError(t, os.WriteFile(path, []byte(content), 0o644))
+	}
+	// output is a file the target copied to tj-out/t/.
+	output := func(t *testing.T, name string) string {
+		t.Helper()
+		data, err := os.ReadFile(filepath.Join(dir(), "tj-out", "t", filepath.FromSlash(name)))
+		require.NoError(t, err)
+		return string(data)
 	}
 
-	t.Run("the command runs in the project directory and prints to the engine's streams", func(t *testing.T) {
+	t.Run("the command prints to the engine's streams", func(t *testing.T) {
 		RunSetup(t)
 
-		require.NoError(t, runExecTarget("echo out; echo err >&2; pwd > where"))
+		require.NoError(t, runExecTarget("echo out; echo err >&2"))
 
 		assert.Equal(t, "out\n", stdout.String())
 		assert.Equal(t, "err\n", stderr.String())
-		where, err := os.ReadFile(filepath.Join(dir(), "where"))
+	})
+
+	t.Run("the command runs in a worktree that holds only its inputs", func(t *testing.T) {
+		RunSetup(t)
+		writeProject(t, "a", "A\n")
+		writeProject(t, "secret", "S\n")
+		writeProject(t, "tijolo-build.yml", "targets: []\n")
+
+		require.NoError(t, runSpec(&execSpec{Command: "echo * > listing; pwd > where", Inputs: []string{"a"}, Outputs: []string{"listing", "where"}}))
+
+		assert.Equal(t, "a\n", output(t, "listing"))
+		assert.Contains(t, output(t, "where"), tempDir())
+		assert.True(t, strings.HasSuffix(strings.TrimSpace(output(t, "where")), "/worktree"))
+		assert.NotContains(t, output(t, "where"), dir())
+	})
+
+	t.Run("inputs and outputs can be files in directories, and directories", func(t *testing.T) {
+		RunSetup(t)
+		writeProject(t, "src/one.txt", "one\n")
+		writeProject(t, "src/deep/two.txt", "two\n")
+		writeProject(t, "other/three.txt", "three\n")
+
+		require.NoError(t, runSpec(&execSpec{
+			Command: "mkdir -p out/sub && cat src/one.txt src/deep/two.txt other/three.txt > out/sub/all.txt && cp -r src copy",
+			Inputs:  []string{"src", "other/three.txt"},
+			Outputs: []string{"out/sub/all.txt", "copy"},
+		}))
+
+		assert.Equal(t, "one\ntwo\nthree\n", output(t, "out/sub/all.txt"))
+		assert.Equal(t, "two\n", output(t, "copy/deep/two.txt"))
+	})
+
+	t.Run("the permissions of the files are kept", func(t *testing.T) {
+		RunSetup(t)
+		writeProject(t, "script", "#!/bin/sh\n")
+		require.NoError(t, os.Chmod(filepath.Join(dir(), "script"), 0o755))
+
+		require.NoError(t, runSpec(&execSpec{Command: "cp script tool", Inputs: []string{"script"}, Outputs: []string{"tool"}}))
+
+		info, err := os.Stat(filepath.Join(dir(), "tj-out", "t", "tool"))
 		require.NoError(t, err)
-		assert.Equal(t, dir()+"\n", string(where))
+		assert.Equal(t, os.FileMode(0o755), info.Mode().Perm())
+		info, err = os.Stat(filepath.Join(dir(), "tj-out", "t"))
+		require.NoError(t, err)
+		assert.Equal(t, os.FileMode(0o755), info.Mode().Perm(), "the output directory is not left private (0700) by the staging directory")
+	})
+
+	t.Run("a run replaces what an earlier run left in tj-out", func(t *testing.T) {
+		RunSetup(t)
+		writeProject(t, "tj-out/t/stale", "old\n")
+
+		require.NoError(t, runSpec(&execSpec{Command: "echo new > fresh", Outputs: []string{"fresh"}}))
+
+		assert.Equal(t, "new\n", output(t, "fresh"))
+		assert.NoFileExists(t, filepath.Join(dir(), "tj-out", "t", "stale"))
+	})
+
+	t.Run("an input that does not exist is an error and nothing runs", func(t *testing.T) {
+		RunSetup(t)
+
+		err := runSpec(&execSpec{Command: "echo ran", Inputs: []string{"missing"}})
+
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "input missing does not exist in the project")
+		assert.Empty(t, stdout.String())
+	})
+
+	t.Run("an output that the command did not create is an error", func(t *testing.T) {
+		RunSetup(t)
+
+		err := runSpec(&execSpec{Command: "true", Outputs: []string{"nope"}})
+
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "declared output nope was not created")
+	})
+
+	t.Run("the worktree is removed afterwards, also when the command fails", func(t *testing.T) {
+		RunSetup(t)
+
+		require.NoError(t, runExecTarget("true"))
+		require.Error(t, runExecTarget("exit 1"))
+
+		entries, err := os.ReadDir(tempDir())
+		require.NoError(t, err)
+		assert.Empty(t, entries)
+	})
+
+	t.Run("a worktree with read-only directories is still removed", func(t *testing.T) {
+		if os.Geteuid() == 0 {
+			t.Skip("permissions do not apply to root")
+		}
+		RunSetup(t)
+
+		require.NoError(t, runExecTarget("mkdir -p ro/deep && touch ro/deep/f && chmod 500 ro/deep ro"))
+
+		entries, err := os.ReadDir(tempDir())
+		require.NoError(t, err)
+		assert.Empty(t, entries)
+		assert.Empty(t, stderr.String(), "nothing to report: the removal worked")
+	})
+
+	t.Run("a large file is copied by streaming, with its content intact", func(t *testing.T) {
+		RunSetup(t)
+		big := bytes.Repeat([]byte("0123456789abcdef"), 1<<16) // 1 MiB
+		require.NoError(t, os.WriteFile(filepath.Join(dir(), "big"), big, 0o644))
+
+		require.NoError(t, runSpec(&execSpec{Command: "cp big copy", Inputs: []string{"big"}, Outputs: []string{"copy"}}))
+
+		got, err := os.ReadFile(filepath.Join(dir(), "tj-out", "t", "copy"))
+		require.NoError(t, err)
+		assert.True(t, bytes.Equal(big, got))
+	})
+
+	t.Run("the outputs of a failing command are not collected", func(t *testing.T) {
+		RunSetup(t)
+
+		require.Error(t, runSpec(&execSpec{Command: "echo x > out; exit 1", Outputs: []string{"out"}}))
+
+		assert.NoFileExists(t, filepath.Join(dir(), "tj-out", "t", "out"))
+	})
+
+	t.Run("the temporary directory of an action is private to the user", func(t *testing.T) {
+		RunSetup(t)
+		worktree, remove, err := newWorktree(tempDir())
+		require.NoError(t, err)
+		defer func() { _ = remove() }()
+
+		info, err := os.Stat(filepath.Dir(worktree))
+		require.NoError(t, err)
+		assert.Equal(t, os.FileMode(0o700), info.Mode().Perm())
+	})
+
+	t.Run("a failure while collecting the outputs leaves the earlier outputs as they were", func(t *testing.T) {
+		RunSetup(t)
+		writeProject(t, "tj-out/t/old", "old\n")
+
+		err := runSpec(&execSpec{Command: "echo new > one", Outputs: []string{"one", "two"}})
+
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "declared output two was not created")
+		assert.Equal(t, "old\n", output(t, "old"))
+		assert.NoFileExists(t, filepath.Join(dir(), "tj-out", "t", "one"))
+		entries, readErr := os.ReadDir(filepath.Join(dir(), "tj-out"))
+		require.NoError(t, readErr)
+		assert.Len(t, entries, 1, "no staging directory is left")
+	})
+
+	t.Run("symlinks are rejected, also as the declared path itself and on the way to it", func(t *testing.T) {
+		RunSetup(t)
+		writeProject(t, "real/file", "x\n")
+		require.NoError(t, os.Symlink("real/file", filepath.Join(dir(), "link")))
+		require.NoError(t, os.Symlink("real", filepath.Join(dir(), "dirlink")))
+
+		err := runSpec(&execSpec{Command: "true", Inputs: []string{"link"}})
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "link is a symlink")
+
+		err = runSpec(&execSpec{Command: "true", Inputs: []string{"dirlink/file"}})
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "dirlink is a symlink")
+
+		err = runSpec(&execSpec{Command: "ln -s /etc/hostname out", Outputs: []string{"out"}})
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "out is a symlink")
+		assert.NoFileExists(t, filepath.Join(dir(), "tj-out", "t", "out"))
+	})
+
+	t.Run("a missing temporary directory is an error", func(t *testing.T) {
+		RunSetup(t)
+
+		err := runExec(context.Background(), Options{Dir: dir(), Env: env, Stdout: &stdout, Stderr: &stderr},
+			Target{Name: "t", Kind: "exec", Spec: &execSpec{Command: "true"}})
+
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "Options.TempDir is empty")
 	})
 
 	t.Run("the command gets only the environment of the options", func(t *testing.T) {
@@ -49,11 +237,9 @@ func TestExec(t *testing.T) {
 		env = []string{"PATH=/usr/bin:/bin", "FOO=bar"}
 		t.Setenv("FROM_THE_PROCESS", "leaked")
 
-		require.NoError(t, runExecTarget("echo $FOO ${FROM_THE_PROCESS-unset} > out"))
+		require.NoError(t, runSpec(&execSpec{Command: "echo $FOO ${FROM_THE_PROCESS-unset} > out", Outputs: []string{"out"}}))
 
-		out, err := os.ReadFile(filepath.Join(dir(), "out"))
-		require.NoError(t, err)
-		assert.Equal(t, "bar unset\n", string(out))
+		assert.Equal(t, "bar unset\n", output(t, "out"))
 	})
 
 	t.Run("a nil environment is an empty one", func(t *testing.T) {
@@ -61,11 +247,9 @@ func TestExec(t *testing.T) {
 		env = nil
 		t.Setenv("FROM_THE_PROCESS", "leaked")
 
-		require.NoError(t, runExecTarget("echo ${FROM_THE_PROCESS-unset} > out"))
+		require.NoError(t, runSpec(&execSpec{Command: "echo ${FROM_THE_PROCESS-unset} > out", Outputs: []string{"out"}}))
 
-		out, err := os.ReadFile(filepath.Join(dir(), "out"))
-		require.NoError(t, err)
-		assert.Equal(t, "unset\n", string(out))
+		assert.Equal(t, "unset\n", output(t, "out"))
 	})
 
 	t.Run("a cancelled run does not wait for a command that keeps the streams open", func(t *testing.T) {
@@ -75,7 +259,7 @@ func TestExec(t *testing.T) {
 		defer cancel()
 		start := time.Now()
 
-		err := runExec(ctx, Options{Dir: dir(), Env: env, Stdout: &stdout, Stderr: &stderr},
+		err := runExec(ctx, Options{Dir: dir(), TempDir: tempDir(), Env: env, Stdout: &stdout, Stderr: &stderr},
 			Target{Name: "t", Kind: "exec", Spec: &execSpec{Command: "sleep 30; echo late"}})
 
 		require.Error(t, err)

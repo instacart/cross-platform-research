@@ -1,4 +1,6 @@
 targets:
   - name: copy
     kind: exec
+    inputs: [a]
     command: cp a b
+    outputs: [b]

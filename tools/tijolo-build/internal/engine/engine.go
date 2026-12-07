@@ -17,6 +17,9 @@ type Options struct {
 	// Args are the command line arguments after the program name. The
 	// engine ignores them for now.
 	Args []string
+	// TempDir is the directory under which the engine makes the temporary
+	// directories its actions run in (tj-<random>/worktree). It is required.
+	TempDir string
 	// Env is the environment of the commands the engine runs, as a list of
 	// "KEY=value" strings. A nil Env means an empty environment: nothing is
 	// inherited from the process.

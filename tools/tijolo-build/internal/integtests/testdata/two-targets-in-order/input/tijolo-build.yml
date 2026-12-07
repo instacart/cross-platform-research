@@ -1,7 +1,7 @@
 targets:
   - name: first
     kind: exec
-    command: echo one >> log
+    command: echo one
   - name: second
     kind: exec
-    command: echo two >> log
+    command: echo two

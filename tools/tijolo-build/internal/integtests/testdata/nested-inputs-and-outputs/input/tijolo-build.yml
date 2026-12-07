@@ -1,0 +1,6 @@
+targets:
+  - name: pack
+    kind: exec
+    inputs: [src]
+    command: mkdir dist && cat src/one.txt src/deep/two.txt > dist/all.txt
+    outputs: [dist]

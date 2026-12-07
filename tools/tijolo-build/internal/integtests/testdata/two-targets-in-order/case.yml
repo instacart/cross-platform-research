@@ -1,2 +1,2 @@
-outputs_matching:
-  - log
+stdout:
+  equals: "one\ntwo\n"

@@ -1,0 +1,5 @@
+targets:
+  - name: sneaky
+    kind: exec
+    inputs: ["../x"]
+    command: true

@@ -132,7 +132,7 @@ func RunCase(t T, caseDir string, run RunFunc) {
 	}
 
 	var stdout, stderr bytes.Buffer
-	res := run(context.Background(), engine.Options{Dir: workDir, Args: c.Args, Env: controlledEnv(t.TempDir()), Stdout: &stdout, Stderr: &stderr})
+	res := run(context.Background(), engine.Options{Dir: workDir, Args: c.Args, TempDir: t.TempDir(), Env: controlledEnv(t.TempDir()), Stdout: &stdout, Stderr: &stderr})
 	wantCode := 0
 	if c.ExitCode != nil {
 		wantCode = *c.ExitCode

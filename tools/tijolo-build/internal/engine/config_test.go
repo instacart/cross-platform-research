@@ -59,6 +59,18 @@ func TestConfig(t *testing.T) {
 		assert.Equal(t, []string{"2024 exec x"}, summary(cfg))
 	})
 
+	t.Run("reads inputs and outputs", func(t *testing.T) {
+		RunSetup(t)
+		write(t, "targets:\n  - {name: a, kind: exec, command: x, inputs: [src, 'f.txt'], outputs: [out/bin]}\n")
+
+		cfg, err := loadConfig(dir())
+
+		require.NoError(t, err)
+		spec := cfg.Targets[0].Spec.(*execSpec)
+		assert.Equal(t, []string{"src", "f.txt"}, spec.Inputs)
+		assert.Equal(t, []string{"out/bin"}, spec.Outputs)
+	})
+
 	t.Run("anchors, aliases and merge keys can repeat settings across targets", func(t *testing.T) {
 		RunSetup(t)
 		write(t, `targets:
@@ -127,6 +139,12 @@ func TestConfig(t *testing.T) {
 			"duplicate name":               {"targets:\n  - {name: a, kind: exec, command: x}\n  - {name: a, kind: exec, command: y}\n", "target a is defined twice"},
 			"no kind":                      {"targets:\n  - {name: a, command: x}\n", "target a has no kind (known kinds: exec)"},
 			"unknown kind":                 {"targets:\n  - {name: a, kind: bogus}\n", `target a has unknown kind "bogus" (known kinds: exec)`},
+			"input escaping the project":   {"targets:\n  - {name: a, kind: exec, command: x, inputs: ['../x']}\n", `inputs entry "../x" must be a relative path inside the project`},
+			"absolute input":               {"targets:\n  - {name: a, kind: exec, command: x, inputs: [/etc/passwd]}\n", `inputs entry "/etc/passwd" must be a relative path`},
+			"the project directory itself": {"targets:\n  - {name: a, kind: exec, command: x, inputs: ['.']}\n", `inputs entry "." must be a relative path`},
+			"a backslash in an output":     {"targets:\n  - {name: a, kind: exec, command: x, outputs: ['a\\b']}\n", `outputs entry "a\\b" must be a relative path`},
+			"an input under tj-out":        {"targets:\n  - {name: a, kind: exec, command: x, inputs: [tj-out/copy/b]}\n", `is under tj-out, where the outputs of the targets are copied`},
+			"an input listed twice":        {"targets:\n  - {name: a, kind: exec, command: x, inputs: [f, f]}\n", `inputs lists "f" twice`},
 			"exec without command":         {"targets:\n  - {name: a, kind: exec}\n", "target a is of kind exec and needs a command"},
 		} {
 			t.Run(name, func(t *testing.T) {

@@ -25,7 +25,7 @@ func TestRun(t *testing.T) {
 		env = []string{"PATH=/usr/bin:/bin"}
 	})
 	run := func() Result {
-		return Run(context.Background(), Options{Dir: dir(), Env: env, Stdout: &stdout, Stderr: &stderr})
+		return Run(context.Background(), Options{Dir: dir(), TempDir: t.TempDir(), Env: env, Stdout: &stdout, Stderr: &stderr})
 	}
 	write := func(t *testing.T, name, content string) {
 		t.Helper()
@@ -41,27 +41,27 @@ func TestRun(t *testing.T) {
 	t.Run("runs the targets in the order of the file", func(t *testing.T) {
 		RunSetup(t)
 		write(t, "tijolo-build.yml", `targets:
-  - {name: zebra, kind: exec, command: "echo zebra >> log"}
-  - {name: apple, kind: exec, command: "echo apple >> log"}
+  - {name: zebra, kind: exec, command: "echo zebra"}
+  - {name: apple, kind: exec, command: "echo apple"}
 `)
 
 		require.Equal(t, 0, run().ExitCode, "stderr: %q", stderr.String())
-		assert.Equal(t, "zebra\napple\n", read(t, "log"))
+		assert.Equal(t, "zebra\napple\n", stdout.String())
 	})
 
 	t.Run("a failing command stops the run and names its target", func(t *testing.T) {
 		RunSetup(t)
 		write(t, "tijolo-build.yml", `targets:
-  - {name: fine, kind: exec, command: "echo fine > fine"}
+  - {name: fine, kind: exec, command: "echo fine > fine", outputs: [fine]}
   - {name: boom, kind: exec, command: "echo oops >&2; exit 3"}
-  - {name: never, kind: exec, command: "echo never > never"}
+  - {name: never, kind: exec, command: "echo never > never", outputs: [never]}
 `)
 
 		assert.Equal(t, 1, run().ExitCode)
 		assert.Contains(t, stderr.String(), "oops")
 		assert.Contains(t, stderr.String(), "tj: target boom failed: exit status 3")
-		assert.FileExists(t, filepath.Join(dir(), "fine"))
-		assert.NoFileExists(t, filepath.Join(dir(), "never"))
+		assert.Equal(t, "fine\n", read(t, "tj-out/fine/fine"))
+		assert.NoDirExists(t, filepath.Join(dir(), "tj-out", "never"))
 	})
 
 	t.Run("a problem with the configuration is reported and nothing runs", func(t *testing.T) {

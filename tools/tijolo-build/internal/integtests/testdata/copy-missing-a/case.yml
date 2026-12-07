@@ -1,5 +1,6 @@
+# the input a is declared but is not in the project
 exit_code: 1
 stdout:
   equals: ""
 stderr:
-  contains: ["target copy failed"]
+  contains: ["target copy: cannot copy its inputs", "input a does not exist in the project"]

@@ -21,6 +21,6 @@ func main() {
 	run := runHook.Apply(engine.Run)
 	exit := exitHook.Apply(os.Exit)
 	// The project is the current directory.
-	res := run(context.Background(), engine.Options{Dir: ".", Args: os.Args[1:], Env: os.Environ(), Stdout: os.Stdout, Stderr: os.Stderr})
+	res := run(context.Background(), engine.Options{Dir: ".", Args: os.Args[1:], TempDir: os.TempDir(), Env: os.Environ(), Stdout: os.Stdout, Stderr: os.Stderr})
 	exit(res.ExitCode)
 }

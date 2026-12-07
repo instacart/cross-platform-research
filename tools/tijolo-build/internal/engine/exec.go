@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os/exec"
 	"time"
 
@@ -23,11 +24,27 @@ func runTarget(ctx context.Context, o Options, t Target) error {
 	return k.run(ctx, o, t)
 }
 
-// runExec runs the command of an exec target with the shell, in the project
-// directory, with the environment of the options.
+// runExec runs an exec target: it copies the declared inputs into a fresh
+// worktree, runs the command there with the shell and the environment of the
+// options, copies the declared outputs to tj-out/<target>/ in the project and
+// removes the worktree. The command sees only its inputs.
 func runExec(ctx context.Context, o Options, t Target) error {
-	cmd := exec.CommandContext(ctx, "/bin/sh", "-c", t.Spec.(*execSpec).Command)
-	cmd.Dir = o.Dir
+	spec := t.Spec.(*execSpec)
+	worktree, remove, err := newWorktree(o.TempDir)
+	if err != nil {
+		return merrors.Wrap(err, merrors.WithMessagef("target %s: cannot make its worktree", t.Name))
+	}
+	defer func() {
+		if err := remove(); err != nil {
+			fmt.Fprintf(o.Stderr, "tj: target %s: cannot remove its worktree: %v\n", t.Name, err)
+		}
+	}()
+	if err := copyInputs(o.Dir, worktree, spec.Inputs); err != nil {
+		return merrors.Wrap(err, merrors.WithMessagef("target %s: cannot copy its inputs", t.Name))
+	}
+
+	cmd := exec.CommandContext(ctx, "/bin/sh", "-c", spec.Command)
+	cmd.Dir = worktree
 	cmd.Env = o.Env
 	if cmd.Env == nil {
 		cmd.Env = []string{} // nil would make os/exec inherit the process environment
@@ -37,10 +54,13 @@ func runExec(ctx context.Context, o Options, t Target) error {
 	cmd.WaitDelay = waitDelayHook.Apply(5 * time.Second)
 	cmd.Stdout = o.Stdout
 	cmd.Stderr = o.Stderr
-	err := cmd.Run()
+	err = cmd.Run()
 	var exitErr *exec.ExitError
 	switch {
 	case err == nil:
+		if err := extractOutputs(worktree, o.Dir, t.Name, spec.Outputs); err != nil {
+			return merrors.Wrap(err, merrors.WithMessagef("target %s: cannot collect its outputs", t.Name))
+		}
 		return nil
 	case errors.As(err, &exitErr):
 		// The text is the whole message; exitErr stays reachable with errors.As.

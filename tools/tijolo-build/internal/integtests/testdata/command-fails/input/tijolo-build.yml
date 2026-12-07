@@ -1,7 +1,9 @@
 targets:
   - name: boom
     kind: exec
-    command: echo oops >&2; exit 3
+    command: echo oops >&2; echo partial > out; exit 3
+    outputs: [out]
   - name: never
     kind: exec
     command: touch never-created
+    outputs: [never-created]
