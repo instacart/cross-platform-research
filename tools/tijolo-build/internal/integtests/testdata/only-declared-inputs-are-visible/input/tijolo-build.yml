@@ -1,0 +1,6 @@
+targets:
+  - name: lister
+    kind: exec
+    inputs: [a]
+    command: echo * > listing
+    outputs: [listing]

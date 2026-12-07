@@ -1,0 +1,5 @@
+targets:
+  - name: forgetful
+    kind: exec
+    command: true
+    outputs: [result]

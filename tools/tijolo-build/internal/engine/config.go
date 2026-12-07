@@ -1,0 +1,266 @@
+package engine
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strings"
+
+	"github.com/instacart/go-merrors/merrors"
+	"github.com/instacart/go-testhooks/testhooks"
+	"go.yaml.in/yaml/v3"
+)
+
+// configFile is the name of the file that describes the project's targets.
+const configFile = "tijolo-build.yml"
+
+// Config is the content of a tijolo-build.yml.
+type Config struct {
+	// Targets are the targets in the order of the file.
+	Targets []Target
+}
+
+// Base holds the fields every target has, whatever its kind. Each kind's
+// spec embeds it, so a field that is not a field of the kind is not allowed.
+type Base struct {
+	Name string `yaml:"name"`
+	// Kind says how the target is built, see kinds.
+	Kind string `yaml:"kind"`
+}
+
+// Spec is a target as written in the file: a pointer to the struct of its
+// kind, which embeds Base and adds the fields of that kind.
+type Spec interface {
+	base() Base
+}
+
+func (b Base) base() Base { return b }
+
+// execSpec is a target of kind exec.
+type execSpec struct {
+	Base `yaml:",inline"`
+	// Command is the shell command.
+	Command string `yaml:"command"`
+	// Inputs are the files and directories of the project the command
+	// needs, relative to the project directory. They are copied into the
+	// directory the command runs in, and nothing else is.
+	Inputs []string `yaml:"inputs"`
+	// Outputs are the files and directories the command must create,
+	// relative to the directory it runs in. They are copied out to
+	// tj-out/<target>/ in the project directory.
+	Outputs []string `yaml:"outputs"`
+}
+
+// Target is one thing to build.
+type Target struct {
+	Name string
+	Kind string
+	// Spec has the fields of the kind of the target. It is nil when the
+	// kind is missing or unknown.
+	Spec Spec
+}
+
+// UnmarshalYAML reads a target in two steps: first only its kind (and name),
+// then the whole entry into the struct of that kind, which rejects any field
+// the kind does not have. It uses the unmarshal function of the decoder, so
+// strictness, aliases, merge keys and line numbers are the library's.
+func (t *Target) UnmarshalYAML(unmarshal func(any) error) error {
+	var probe map[string]any
+	if err := unmarshal(&probe); err != nil {
+		return err
+	}
+	// The probe only picks the kind; a name or kind that yaml types as a number (name: 2024) is text.
+	t.Name, t.Kind = probeText(probe["name"]), probeText(probe["kind"])
+	if k, ok := kinds[t.Kind]; ok {
+		spec := k.newSpec()
+		if err := unmarshal(spec); err != nil {
+			return err
+		}
+		t.Spec = spec
+		t.Name, t.Kind = spec.base().Name, spec.base().Kind
+	}
+	return nil
+}
+
+// probeText is a value of the probe as text, "" when there is none.
+func probeText(v any) string {
+	if v == nil {
+		return ""
+	}
+	return fmt.Sprint(v)
+}
+
+// kind is a built-in kind of target: the struct a target of this kind is
+// read into, how to check one and how to build one. A new kind is added here
+// and nowhere else.
+type kind struct {
+	newSpec func() Spec
+	check   func(Target) error
+	run     func(context.Context, Options, Target) error
+}
+
+// kinds are the built-in kinds of target, by name.
+var kinds = map[string]kind{
+	"exec": {newSpec: func() Spec { return &execSpec{} }, check: checkExec, run: runExec},
+}
+
+// kindNames lists the known kinds, sorted, for messages.
+func kindNames() string {
+	names := make([]string, 0, len(kinds))
+	for name := range kinds {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	return strings.Join(names, ", ")
+}
+
+// absErrHook lets a test make finding the absolute path of the directory fail.
+var absErrHook = testhooks.NewErrHook()
+
+// loadConfig reads and checks dir/tijolo-build.yml. Unknown fields are an
+// error, so a misspelled field cannot silently do nothing.
+func loadConfig(dir string) (Config, error) {
+	data, err := os.ReadFile(filepath.Join(dir, configFile))
+	if errors.Is(err, fs.ErrNotExist) {
+		abs, absErr := filepath.Abs(dir) // say which directory, not "."
+		if absErr = absErrHook.Apply(absErr); absErr != nil {
+			abs = dir
+		}
+		return Config{}, merrors.Errorf("no %s in %s", configFile, abs)
+	}
+	if err != nil {
+		return Config{}, merrors.Wrap(err)
+	}
+	var doc struct {
+		Targets []Target `yaml:"targets"`
+	}
+	if err := decodeStrict(bytes.NewReader(data), &doc); errors.Is(err, io.EOF) {
+		return Config{}, merrors.Errorf("%s is empty", configFile)
+	} else if err != nil {
+		// The detail comes first and the wrapping, which names the file, second (the merrors way).
+		return Config{}, merrors.Wrap(err, merrors.WithMessagef("cannot read %s", configFile))
+	}
+	if len(doc.Targets) == 0 {
+		return Config{}, merrors.Errorf("%s needs a targets list with at least one target", configFile)
+	}
+
+	seen := map[string]bool{}
+	for i, t := range doc.Targets {
+		switch {
+		case t.Name == "":
+			return Config{}, merrors.Errorf("%s: target %d has no name", configFile, i+1)
+		case !validName.MatchString(t.Name):
+			return Config{}, merrors.Errorf("%s: %q is not a valid target name (letters, digits, - and _, and not starting with -)", configFile, t.Name)
+		case seen[t.Name]:
+			return Config{}, merrors.Errorf("%s: target %s is defined twice", configFile, t.Name)
+		}
+		seen[t.Name] = true
+		if err := checkTarget(t); err != nil {
+			return Config{}, err
+		}
+	}
+	return Config{Targets: doc.Targets}, nil
+}
+
+// checkTarget checks a target against its kind.
+func checkTarget(t Target) error {
+	if t.Kind == "" {
+		return merrors.Errorf("%s: target %s has no kind (known kinds: %s)", configFile, t.Name, kindNames())
+	}
+	k, ok := kinds[t.Kind]
+	if !ok {
+		return merrors.Errorf("%s: target %s has unknown kind %q (known kinds: %s)", configFile, t.Name, t.Kind, kindNames())
+	}
+	return k.check(t)
+}
+
+// checkExec checks an exec target.
+func checkExec(t Target) error {
+	spec := t.Spec.(*execSpec)
+	if strings.TrimSpace(spec.Command) == "" {
+		return merrors.Errorf("%s: target %s is of kind exec and needs a command", configFile, t.Name)
+	}
+	for field, paths := range map[string][]string{"inputs": spec.Inputs, "outputs": spec.Outputs} {
+		seen := map[string]bool{}
+		for _, p := range paths {
+			if p == "." || !fs.ValidPath(p) || strings.Contains(p, `\`) {
+				return merrors.Errorf("%s: target %s: %s entry %q must be a relative path inside the project, written with forward slashes and without . or ..", configFile, t.Name, field, p)
+			}
+			if field == "inputs" && (p == outDir || strings.HasPrefix(p, outDir+"/")) {
+				return merrors.Errorf("%s: target %s: input %q is under %s, where the outputs of the targets are copied; a target cannot use them yet", configFile, t.Name, p, outDir)
+			}
+			if seen[p] {
+				return merrors.Errorf("%s: target %s: %s lists %q twice", configFile, t.Name, field, p)
+			}
+			seen[p] = true
+		}
+	}
+	return nil
+}
+
+// validName is what a target name may look like. It is strict to start with:
+// names end up in labels and on the command line, and it is easier to allow
+// more later than to take names away.
+var validName = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_-]*$`)
+
+// Patterns of the messages of the YAML library that mention Go types.
+var (
+	// goType matches the Go type that yaml names after an unknown field.
+	goType = regexp.MustCompile(` in type .*$`)
+	// mapForList matches a mapping where a list is expected (any list of Go values).
+	mapForList = regexp.MustCompile(`cannot unmarshal !!map into \[\]\S+`)
+	// valueForTarget matches a value that is not a mapping where a target is read.
+	valueForTarget = regexp.MustCompile("cannot unmarshal !!(\\w+)( `[^`]*`)? into map\\[string\\]interface \\{\\}")
+)
+
+// decodeStrict decodes the single YAML document of r into out, rejecting
+// unknown fields and anything after the first document. The messages of
+// the YAML library are cleaned of the Go types they mention.
+func decodeStrict(r io.Reader, out any) error {
+	dec := yaml.NewDecoder(r)
+	dec.KnownFields(true)
+	if err := dec.Decode(out); err != nil {
+		return friendly(err)
+	}
+	var extra yaml.Node
+	switch err := dec.Decode(&extra); {
+	case errors.Is(err, io.EOF):
+		return nil
+	case err != nil:
+		return merrors.Wrap(friendly(err), merrors.WithMessage("invalid YAML after the first document"))
+	default:
+		return merrors.New("must hold a single YAML document")
+	}
+}
+
+// friendly turns the errors of a YAML decode into messages without Go types.
+func friendly(err error) error {
+	var typeErr *yaml.TypeError
+	if !errors.As(err, &typeErr) {
+		if msg, ok := strings.CutPrefix(err.Error(), "yaml: "); ok { // a syntax error: "yaml: line 2: ..."
+			return merrors.New(msg)
+		}
+		return err
+	}
+	lines := make([]string, 0, len(typeErr.Errors))
+	for _, line := range typeErr.Errors {
+		line = goType.ReplaceAllString(line, "")
+		line = mapForList.ReplaceAllString(line, "a mapping where a list is expected (targets is a list of entries, each with a name)")
+		line = valueForTarget.ReplaceAllStringFunc(line, func(m string) string {
+			what := "a scalar"
+			if strings.HasPrefix(m, "cannot unmarshal !!seq") {
+				what = "a list"
+			}
+			return "a target must be a mapping with a name, a kind and the fields of its kind, not " + what
+		})
+		lines = append(lines, line)
+	}
+	return merrors.New(strings.Join(lines, "; "))
+}

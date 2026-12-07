@@ -1,0 +1,2 @@
+# What go build ./cmd/tj leaves here. The outputs of tj (tj-out) ignore themselves: see tj-out/.gitignore.
+/tj

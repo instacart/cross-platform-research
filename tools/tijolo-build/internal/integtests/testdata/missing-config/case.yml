@@ -1,0 +1,5 @@
+exit_code: 1
+stdout:
+  equals: ""
+stderr:
+  equals: "tj: no tijolo-build.yml in $DIR\n"

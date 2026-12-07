@@ -1,0 +1,3 @@
+exit_code: 1
+stderr:
+  contains: ["must be a relative path inside the project"]

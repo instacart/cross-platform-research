@@ -1,0 +1,192 @@
+//go:build !notest
+
+package engine
+
+import (
+	"errors"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	. "github.com/instacart/go-testsetup/testsetup"
+)
+
+// summary describes the targets of a config as "name kind command".
+func summary(cfg Config) []string {
+	var out []string
+	for _, target := range cfg.Targets {
+		out = append(out, target.Name+" "+target.Kind+" "+target.Spec.(*execSpec).Command)
+	}
+	return out
+}
+
+func TestConfig(t *testing.T) {
+	dir := Let(t, func(t *testing.T) string { return t.TempDir() })
+	write := func(t *testing.T, content string) {
+		t.Helper()
+		require.NoError(t, os.WriteFile(filepath.Join(dir(), "tijolo-build.yml"), []byte(content), 0o644))
+	}
+
+	t.Run("reads the targets in the order of the file", func(t *testing.T) {
+		RunSetup(t)
+		write(t, "targets:\n  - {name: zebra, kind: exec, command: a}\n  - {name: apple, kind: exec, command: b}\n")
+
+		cfg, err := loadConfig(dir())
+
+		require.NoError(t, err)
+		assert.Equal(t, []string{"zebra exec a", "apple exec b"}, summary(cfg))
+	})
+
+	t.Run("names of letters, digits, - and _ are valid", func(t *testing.T) {
+		RunSetup(t)
+		write(t, "targets:\n  - {name: build-all_2, kind: exec, command: x}\n  - {name: _private, kind: exec, command: y}\n  - {name: 9lives, kind: exec, command: z}\n")
+
+		cfg, err := loadConfig(dir())
+
+		require.NoError(t, err)
+		require.Len(t, cfg.Targets, 3)
+	})
+
+	t.Run("a name that yaml reads as a number is text", func(t *testing.T) {
+		RunSetup(t)
+		write(t, "targets:\n  - {name: 2024, kind: exec, command: x}\n")
+
+		cfg, err := loadConfig(dir())
+
+		require.NoError(t, err)
+		assert.Equal(t, []string{"2024 exec x"}, summary(cfg))
+	})
+
+	t.Run("reads inputs and outputs", func(t *testing.T) {
+		RunSetup(t)
+		write(t, "targets:\n  - {name: a, kind: exec, command: x, inputs: [src, 'f.txt'], outputs: [out/bin]}\n")
+
+		cfg, err := loadConfig(dir())
+
+		require.NoError(t, err)
+		spec := cfg.Targets[0].Spec.(*execSpec)
+		assert.Equal(t, []string{"src", "f.txt"}, spec.Inputs)
+		assert.Equal(t, []string{"out/bin"}, spec.Outputs)
+	})
+
+	t.Run("anchors, aliases and merge keys can repeat settings across targets", func(t *testing.T) {
+		RunSetup(t)
+		write(t, `targets:
+  - &base {name: a, kind: exec, command: one}
+  - {<<: *base, name: b}
+  - {name: c, kind: exec, command: &cmd two}
+  - {name: d, kind: exec, command: *cmd}
+`)
+
+		cfg, err := loadConfig(dir())
+
+		require.NoError(t, err)
+		assert.Equal(t, []string{"a exec one", "b exec one", "c exec two", "d exec two"}, summary(cfg))
+	})
+
+	t.Run("each kind has its own fields: a field of another kind is not allowed", func(t *testing.T) {
+		RunSetup(t)
+		type fakeSpec struct {
+			Base `yaml:",inline"`
+			Path string `yaml:"path"`
+		}
+		kinds["fake"] = kind{
+			newSpec: func() Spec { return &fakeSpec{} },
+			check:   func(Target) error { return nil },
+		}
+		t.Cleanup(func() { delete(kinds, "fake") })
+
+		write(t, "targets:\n  - {name: f, kind: fake, path: x}\n")
+		cfg, err := loadConfig(dir())
+		require.NoError(t, err)
+		assert.Equal(t, "x", cfg.Targets[0].Spec.(*fakeSpec).Path)
+
+		write(t, "targets:\n  - {name: e, kind: exec, command: x, path: y}\n")
+		_, err = loadConfig(dir())
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "line 2: field path not found")
+
+		write(t, "targets:\n  - {name: f, kind: fake, command: x}\n")
+		_, err = loadConfig(dir())
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "line 2: field command not found")
+	})
+
+	t.Run("problems are errors that say what is wrong", func(t *testing.T) {
+		for name, tc := range map[string]struct{ content, want string }{
+			"empty file":                   {"", "tijolo-build.yml is empty"},
+			"invalid yaml":                 {"targets: [", "cannot read tijolo-build.yml"},
+			"unknown top field":            {"targets:\n  - {name: a, kind: exec, command: x}\ntarget: []\n", "line 3: field target not found"},
+			"no targets":                   {"targets: []\n", "needs a targets list with at least one target"},
+			"a scalar target":              {"targets: [a]\n", "a target must be a mapping with a name, a kind and the fields of its kind, not a scalar"},
+			"a list as a target":           {"targets:\n  - [x]\n", "not a list"},
+			"a number as the kind":         {"targets:\n  - {name: a, kind: 1}\n", `target a has unknown kind "1"`},
+			"a mapping of targets":         {"targets:\n  a: {kind: exec, command: x}\n", "a mapping where a list is expected"},
+			"two documents":                {"targets:\n  - {name: a, kind: exec, command: x}\n---\nx: y\n", "single YAML document"},
+			"broken second document":       {"targets:\n  - {name: a, kind: exec, command: x}\n---\n[\n", "invalid YAML after the first document"},
+			"unknown field":                {"targets:\n  - {name: a, kind: exec, command: x}\n  - name: b\n    kind: exec\n    comand: y\n", "line 5: field comand not found"},
+			"unknown field via merge":      {"targets:\n  - &base {name: a, kind: exec, comand: x}\n  - {<<: *base, name: b}\n", "field comand not found"},
+			"an anchor that merges itself": {"targets:\n  - &a {name: a, kind: exec, command: x, <<: *a}\n", "contains itself"},
+			"no name":                      {"targets:\n  - {kind: exec, command: x}\n", "target 1 has no name"},
+			"name with a slash":            {"targets:\n  - {name: a/b, kind: exec, command: x}\n", `"a/b" is not a valid target name`},
+			"name with a colon":            {"targets:\n  - {name: 'a:b', kind: exec, command: x}\n", `"a:b" is not a valid target name`},
+			"name with a space":            {"targets:\n  - {name: 'a b', kind: exec, command: x}\n", `"a b" is not a valid target name`},
+			"name with a dot":              {"targets:\n  - {name: a.b, kind: exec, command: x}\n", `"a.b" is not a valid target name`},
+			"name with non-ascii":          {"targets:\n  - {name: caf\u00e9, kind: exec, command: x}\n", "is not a valid target name"},
+			"name starting with a -":       {"targets:\n  - {name: '-x', kind: exec, command: x}\n", `"-x" is not a valid target name`},
+			"duplicate name":               {"targets:\n  - {name: a, kind: exec, command: x}\n  - {name: a, kind: exec, command: y}\n", "target a is defined twice"},
+			"no kind":                      {"targets:\n  - {name: a, command: x}\n", "target a has no kind (known kinds: exec)"},
+			"unknown kind":                 {"targets:\n  - {name: a, kind: bogus}\n", `target a has unknown kind "bogus" (known kinds: exec)`},
+			"input escaping the project":   {"targets:\n  - {name: a, kind: exec, command: x, inputs: ['../x']}\n", `inputs entry "../x" must be a relative path inside the project`},
+			"absolute input":               {"targets:\n  - {name: a, kind: exec, command: x, inputs: [/etc/passwd]}\n", `inputs entry "/etc/passwd" must be a relative path`},
+			"the project directory itself": {"targets:\n  - {name: a, kind: exec, command: x, inputs: ['.']}\n", `inputs entry "." must be a relative path`},
+			"a backslash in an output":     {"targets:\n  - {name: a, kind: exec, command: x, outputs: ['a\\b']}\n", `outputs entry "a\\b" must be a relative path`},
+			"an input under tj-out":        {"targets:\n  - {name: a, kind: exec, command: x, inputs: [tj-out/copy/b]}\n", `is under tj-out, where the outputs of the targets are copied`},
+			"an input listed twice":        {"targets:\n  - {name: a, kind: exec, command: x, inputs: [f, f]}\n", `inputs lists "f" twice`},
+			"exec without command":         {"targets:\n  - {name: a, kind: exec}\n", "target a is of kind exec and needs a command"},
+		} {
+			t.Run(name, func(t *testing.T) {
+				RunSetup(t)
+				write(t, tc.content)
+
+				_, err := loadConfig(dir())
+
+				require.Error(t, err)
+				assert.Contains(t, err.Error(), tc.want)
+			})
+		}
+	})
+
+	t.Run("a tijolo-build.yml that cannot be read is an error", func(t *testing.T) {
+		RunSetup(t)
+		require.NoError(t, os.Mkdir(filepath.Join(dir(), "tijolo-build.yml"), 0o755)) // a directory with that name
+
+		_, err := loadConfig(dir())
+
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "is a directory")
+		assert.NotContains(t, err.Error(), "no tijolo-build.yml in")
+	})
+
+	t.Run("the message of a missing file falls back to the name given when the absolute path is unknown", func(t *testing.T) {
+		RunSetup(t)
+		absErrHook.WithError(errors.New("no current directory")).SetupInTest(t)
+
+		_, err := loadConfig("relative-and-missing")
+
+		require.Error(t, err)
+		assert.Equal(t, "no tijolo-build.yml in relative-and-missing", err.Error())
+	})
+
+	t.Run("a missing file is an error", func(t *testing.T) {
+		RunSetup(t)
+
+		_, err := loadConfig(dir())
+
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "no tijolo-build.yml in "+dir())
+	})
+}

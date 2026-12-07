@@ -1,0 +1,3 @@
+exit_code: 1
+stderr:
+  contains: ["oops", "tj: target boom failed: exit status 3"]

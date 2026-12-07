@@ -1,0 +1,4 @@
+targets:
+  - name: build
+    kind: exec
+    comand: echo hi

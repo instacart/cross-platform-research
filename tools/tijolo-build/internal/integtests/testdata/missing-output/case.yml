@@ -1,0 +1,4 @@
+# the command does not create the output it declares
+exit_code: 1
+stderr:
+  contains: ["target forgetful: cannot collect its outputs", "declared output result was not created"]

@@ -1,0 +1,6 @@
+# a misspelled field is reported on its own line
+exit_code: 1
+stdout:
+  equals: ""
+stderr:
+  equals: "tj: line 4: field comand not found\ncannot read tijolo-build.yml\n"

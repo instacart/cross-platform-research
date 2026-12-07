@@ -1,0 +1,74 @@
+package engine
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os/exec"
+	"time"
+
+	"github.com/instacart/go-merrors/merrors"
+	"github.com/instacart/go-testhooks/testhooks"
+)
+
+// waitDelayHook lets a test shorten how long a cancelled command may keep the
+// output streams open.
+var waitDelayHook = testhooks.NewValueHook[time.Duration]()
+
+// removeWorktreeErrHook lets a test make the removal of a worktree fail.
+var removeWorktreeErrHook = testhooks.NewErrHook()
+
+// runTarget builds one target with the run function of its kind.
+func runTarget(ctx context.Context, o Options, t Target) error {
+	k, ok := kinds[t.Kind]
+	if !ok {
+		return merrors.Errorf("target %s has unknown kind %q", t.Name, t.Kind)
+	}
+	return k.run(ctx, o, t)
+}
+
+// runExec runs an exec target: it copies the declared inputs into a fresh
+// worktree, runs the command there with the shell and the environment of the
+// options, copies the declared outputs to tj-out/<target>/ in the project and
+// removes the worktree. The command sees only its inputs.
+func runExec(ctx context.Context, o Options, t Target) error {
+	spec := t.Spec.(*execSpec)
+	worktree, remove, err := newWorktree(o.TempDir)
+	if err != nil {
+		return merrors.Wrap(err, merrors.WithMessagef("target %s: cannot make its worktree", t.Name))
+	}
+	defer func() {
+		if err := removeWorktreeErrHook.Apply(remove()); err != nil {
+			fmt.Fprintf(o.Stderr, "tj: target %s: cannot remove its worktree: %v\n", t.Name, err)
+		}
+	}()
+	if err := copyInputs(o.Dir, worktree, spec.Inputs); err != nil {
+		return merrors.Wrap(err, merrors.WithMessagef("target %s: cannot copy its inputs", t.Name))
+	}
+
+	cmd := exec.CommandContext(ctx, "/bin/sh", "-c", spec.Command)
+	cmd.Dir = worktree
+	cmd.Env = o.Env
+	if cmd.Env == nil {
+		cmd.Env = []string{} // nil would make os/exec inherit the process environment
+	}
+	// When ctx is cancelled only the shell is killed; a command it started may keep the
+	// output streams open, so do not wait for them for long.
+	cmd.WaitDelay = waitDelayHook.Apply(5 * time.Second)
+	cmd.Stdout = o.Stdout
+	cmd.Stderr = o.Stderr
+	err = cmd.Run()
+	var exitErr *exec.ExitError
+	switch {
+	case err == nil:
+		if err := extractOutputs(worktree, o.Dir, t.Name, spec.Outputs); err != nil {
+			return merrors.Wrap(err, merrors.WithMessagef("target %s: cannot collect its outputs", t.Name))
+		}
+		return nil
+	case errors.As(err, &exitErr):
+		// The text is the whole message; exitErr stays reachable with errors.As.
+		return merrors.Wrap(exitErr, merrors.WithMessagef("target %s failed: %v", t.Name, exitErr), merrors.OmitWrappedMessage())
+	default:
+		return merrors.Wrap(err, merrors.WithMessagef("target %s: cannot run the command", t.Name))
+	}
+}

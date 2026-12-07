@@ -1,0 +1,95 @@
+# tijolo
+
+*Tijolo* (Portuguese for "brick") is a build orchestration utility for projects that
+mix languages and platforms.
+
+It is being built here, as part of cross-platform-research, because the sample apps
+this repository is aiming for need to orchestrate the builds of several languages and
+platforms: a shared core, native clients, and servers. Rather than collecting that into
+ad hoc scripts, we want to explore what a purpose-built orchestrator looks like.
+
+**This is early research.** This directory starts with just this README, and nothing
+here is a stable interface. See the [project status](../../README.md#project-status) of
+the repository.
+
+## Goals
+
+These are the starting goals and are subject to change:
+
+- **Reuse the existing build tooling of each target language whenever possible.**
+  Orchestrate the native tools instead of replacing them, so IDEs, the usual command
+  line workflows and AI agents keep working as they normally do.
+- **Self-bootstrapping.** It should be easy for humans and AI agents to get going in a
+  fresh checkout of a repository.
+- **Caching of build assets and tests.** Reproducible builds are a stretch goal, since
+  they make for much better caching properties.
+
+## Prior art
+
+- **[Bazel](https://bazel.build)** is the main source of inspiration, in particular its
+  ideas around hermetic, cacheable build steps and content-addressed outputs. This list
+  will grow as the research goes on.
+
+### Why not just use Bazel?
+
+Bazel is a great fit for many projects, but it comes with a major trade-off: it requires
+taking over the whole build, replacing the native build with its own rules, and it
+sometimes doesn't interact well with platform-specific build tooling. We want to develop
+on multiple platforms using each platform's own tooling (for example Xcode, Gradle and
+the usual web and server toolchains), so we want to explore whether a build orchestrator
+can play nicer with the native tooling of each platform, while keeping the benefits of
+caching and reproducibility where we can.
+
+## Building and testing
+
+From this directory:
+
+```
+go build ./cmd/tj    # builds the tj binary
+go test ./...        # runs the tests
+```
+
+## Using it
+
+`tj` reads `tijolo-build.yml` in the current directory and runs its targets in the order
+of the file, stopping at the first one that fails. For now there is one kind of target,
+`exec`, which runs a shell command:
+
+```yaml
+targets:
+  - name: copy
+    kind: exec
+    inputs: [a]          # files and directories of the project the command needs
+    command: cp a b
+    outputs: [b]         # what the command must create
+```
+
+The command does not run in the project directory. `tj` makes a private temporary directory
+(`<temp>/tj-<random>/worktree`), copies the declared `inputs` into it, runs the command there
+and, if it succeeds, copies the declared `outputs` to `tj-out/<target>/` in the project
+(replacing what an earlier run left there, and leaving it alone if collecting fails).
+The command therefore sees only its inputs;
+the project directory is not changed except for `tj-out`, which ignores itself: `tj` puts a
+`.gitignore` containing `*` in it when it creates it (unless there is one already), so git never
+shows the outputs. A declared input that does not
+exist, or a declared output that the command did not create, is an error. Paths are
+relative to the project (inputs) or to the directory the command runs in (outputs), use
+forward slashes and cannot leave them. Symlinks are not supported yet, and the outputs of a
+target cannot be used as inputs yet (`inputs` cannot be under `tj-out`).
+
+The file is checked strictly, and a mistake is reported where it is: syntax errors and unknown fields with their line, the other checks with the name of the target (or its position in the list):
+
+- unknown fields (at the top level and in a target), a missing or unknown `kind` (the
+  message lists the known kinds) and an `exec` target without a `command` are errors;
+- a target needs a `name` made of letters, digits, `-` and `_` (not starting with `-`), which cannot be used twice;
+- the file holds a single YAML document.
+
+YAML anchors, aliases and merge keys work, so settings can be repeated across targets:
+
+```yaml
+targets:
+  - &base {name: a, kind: exec, command: one}
+  - {<<: *base, name: b}
+```
+
+`tj` ignores its command line arguments for now.
