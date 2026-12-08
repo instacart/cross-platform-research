@@ -117,4 +117,15 @@ targets:
   - {<<: *base, name: b}
 ```
 
-`tj` ignores its command line arguments for now.
+## Command line
+
+```
+tj [build] [:target ...]   build the targets, with the targets they use (all of them by default)
+tj help                    print the usage
+```
+
+`tj build :app` runs `app` and, before it, the targets whose outputs it uses, in the same order
+as a full build; the other targets do not run. A target is written `:name`, so that it reads the
+same as a reference in `inputs`. A mistake on the command line (an unknown target or command, a
+name without the colon, an option) prints the usage and exits with code 2; a build that fails
+exits with 1.

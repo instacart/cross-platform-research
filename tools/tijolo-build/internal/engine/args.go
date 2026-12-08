@@ -1,0 +1,108 @@
+package engine
+
+import (
+	"fmt"
+	"io"
+	"strings"
+
+	"github.com/instacart/go-merrors/merrors"
+)
+
+// usage is what tj prints for help, and after a mistake on the command line.
+const usage = `usage: tj [build] [:target ...]   build the targets, with the targets they use (all of them by default)
+       tj help                    print this text
+`
+
+// usageError is a mistake on the command line: tj exits with 2, not with 1.
+type usageError struct{ merrors.BaseError }
+
+func usageErrorf(format string, args ...any) error {
+	return &usageError{merrors.NewBaseError(merrors.WithMessagef(format, args...))}
+}
+
+// command is a command line, parsed.
+type command struct {
+	// name is "build" or "help".
+	name string
+	// targets are the names of the targets to build, without the colon; none
+	// means all of them.
+	targets []string
+}
+
+// parseArgs reads the arguments after the program name. No arguments is
+// "build" with every target. A target is written :name, like a reference in
+// the inputs of a target.
+func parseArgs(args []string) (command, error) {
+	if len(args) == 0 {
+		return command{name: "build"}, nil
+	}
+	switch args[0] {
+	case "help", "-h", "--help":
+		if len(args) > 1 {
+			return command{}, usageErrorf("%s takes no arguments, got %q", args[0], args[1])
+		}
+		return command{name: "help"}, nil
+	case "build":
+		var targets []string
+		for _, arg := range args[1:] {
+			name, ok := strings.CutPrefix(arg, ":")
+			switch {
+			case strings.HasPrefix(arg, "-"):
+				return command{}, usageErrorf("unknown option %q", arg)
+			case !ok && validName.MatchString(arg):
+				return command{}, usageErrorf("%q is not a target: targets are written :%s", arg, arg)
+			case !ok || !validName.MatchString(name):
+				return command{}, usageErrorf("%q is not a target: targets are written :name (letters, digits, - and _)", arg)
+			}
+			targets = append(targets, name)
+		}
+		return command{name: "build", targets: targets}, nil
+	default:
+		if strings.HasPrefix(args[0], ":") {
+			return command{}, usageErrorf("unknown command %q (did you mean: tj build %s)", args[0], strings.Join(args, " "))
+		}
+		return command{}, usageErrorf("unknown command %q", args[0])
+	}
+}
+
+// selectTargets returns the targets to run: the ones named and, before them,
+// the targets they use, in the order cfg.Targets has (the order they run in).
+// No names means every target.
+func selectTargets(cfg Config, names []string) ([]Target, error) {
+	if len(names) == 0 {
+		return cfg.Targets, nil
+	}
+	byName := map[string]Target{}
+	var known []string
+	for _, t := range cfg.Targets {
+		byName[t.Name] = t
+		known = append(known, ":"+t.Name)
+	}
+	needed := map[string]bool{}
+	var need func(name string)
+	need = func(name string) {
+		if needed[name] {
+			return
+		}
+		needed[name] = true
+		for _, used := range byName[name].Spec.uses() {
+			need(used)
+		}
+	}
+	for _, name := range names {
+		if _, ok := byName[name]; !ok {
+			return nil, usageErrorf("no target %q in %s (targets: %s)", ":"+name, configFile, strings.Join(known, ", "))
+		}
+		need(name)
+	}
+	var selected []Target
+	for _, t := range cfg.Targets {
+		if needed[t.Name] {
+			selected = append(selected, t)
+		}
+	}
+	return selected, nil
+}
+
+// printUsage writes the usage text.
+func printUsage(w io.Writer) { fmt.Fprint(w, usage) }

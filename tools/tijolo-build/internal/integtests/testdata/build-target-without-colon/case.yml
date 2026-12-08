@@ -1,0 +1,5 @@
+# targets are written :name
+args: [build, one]
+exit_code: 2
+stderr:
+  contains: ['"one" is not a target: targets are written :one']

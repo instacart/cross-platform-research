@@ -1,0 +1,14 @@
+targets:
+  - name: other
+    kind: exec
+    command: echo other > other.txt
+    outputs: [other.txt]
+  - name: app
+    kind: exec
+    inputs: [":lib"]
+    command: sed s/^/app:/ lib.txt > app.txt
+    outputs: [app.txt]
+  - name: lib
+    kind: exec
+    command: echo lib > lib.txt
+    outputs: [lib.txt]

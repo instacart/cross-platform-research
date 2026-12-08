@@ -1,0 +1,5 @@
+# a target that does not exist is a mistake on the command line: exit code 2, and nothing runs
+args: [build, ":nope"]
+exit_code: 2
+stderr:
+  contains: ['tj: no target ":nope" in tijolo-build.yml (targets: :one)']

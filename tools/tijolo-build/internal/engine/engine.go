@@ -4,6 +4,7 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 )
@@ -14,8 +15,7 @@ import (
 type Options struct {
 	// Dir is the project directory the engine works in.
 	Dir string
-	// Args are the command line arguments after the program name. The
-	// engine ignores them for now.
+	// Args are the command line arguments after the program name (see usage).
 	Args []string
 	// TempDir is the directory under which the engine makes the temporary
 	// directories its actions run in (tj-<random>/worktree). It is required.
@@ -31,23 +31,48 @@ type Options struct {
 
 // Result is what Run reports back to its caller.
 type Result struct {
-	// ExitCode is 0 on success and non-zero when the run failed.
+	// ExitCode is 0 on success, 1 when the run failed and 2 for a mistake on
+	// the command line.
 	ExitCode int
 }
 
-// Run reads tijolo-build.yml in o.Dir and runs its targets in dependency
-// order (see Config.Targets), stopping at the first one that fails.
+// Run does what the command line in o.Args says: by default it reads
+// tijolo-build.yml in o.Dir and runs its targets in dependency order (see
+// Config.Targets), stopping at the first one that fails; with target names
+// it runs those targets and the ones they use.
 func Run(ctx context.Context, o Options) Result {
+	cmd, err := parseArgs(o.Args)
+	if err != nil {
+		return fail(o, err)
+	}
+	if cmd.name == "help" {
+		printUsage(o.Stdout)
+		return Result{}
+	}
 	cfg, err := loadConfig(o.Dir)
 	if err != nil {
-		fmt.Fprintf(o.Stderr, "tj: %v\n", err)
-		return Result{ExitCode: 1}
+		return fail(o, err)
 	}
-	for _, target := range cfg.Targets {
+	targets, err := selectTargets(cfg, cmd.targets)
+	if err != nil {
+		return fail(o, err)
+	}
+	for _, target := range targets {
 		if err := runTarget(ctx, o, target); err != nil {
-			fmt.Fprintf(o.Stderr, "tj: %v\n", err)
-			return Result{ExitCode: 1}
+			return fail(o, err)
 		}
 	}
 	return Result{}
+}
+
+// fail prints an error as tj reports it, with the usage text after a mistake on
+// the command line, and returns the result for it.
+func fail(o Options, err error) Result {
+	fmt.Fprintf(o.Stderr, "tj: %v\n", err)
+	var usageErr *usageError
+	if errors.As(err, &usageErr) {
+		printUsage(o.Stderr)
+		return Result{ExitCode: 2}
+	}
+	return Result{ExitCode: 1}
 }

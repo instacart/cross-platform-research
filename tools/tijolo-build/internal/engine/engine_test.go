@@ -18,14 +18,15 @@ import (
 func TestRun(t *testing.T) {
 	dir := Let(t, func(t *testing.T) string { return t.TempDir() })
 	var stdout, stderr bytes.Buffer
-	var env []string
+	var env, args []string
 	AddSetup(t, func(t *testing.T) {
 		stdout.Reset()
 		stderr.Reset()
 		env = []string{"PATH=/usr/bin:/bin"}
+		args = nil
 	})
 	run := func() Result {
-		return Run(context.Background(), Options{Dir: dir(), TempDir: t.TempDir(), Env: env, Stdout: &stdout, Stderr: &stderr})
+		return Run(context.Background(), Options{Dir: dir(), Args: args, TempDir: t.TempDir(), Env: env, Stdout: &stdout, Stderr: &stderr})
 	}
 	write := func(t *testing.T, name, content string) {
 		t.Helper()
@@ -72,6 +73,44 @@ func TestRun(t *testing.T) {
 		assert.Equal(t, 1, run().ExitCode)
 		assert.Contains(t, stderr.String(), "target gen failed: exit status 2")
 		assert.NoDirExists(t, filepath.Join(dir(), "tj-out", "user"))
+	})
+
+	t.Run("target names on the command line select targets and what they use", func(t *testing.T) {
+		RunSetup(t)
+		write(t, "tijolo-build.yml", `targets:
+  - {name: one, kind: exec, command: "echo one >&2; echo 1 > o", outputs: [o]}
+  - {name: two, kind: exec, inputs: [":one"], command: "echo two >&2; echo 2 > o2", outputs: [o2]}
+  - {name: other, kind: exec, command: "echo other >&2; echo x > o3", outputs: [o3]}
+`)
+		args = []string{"build", ":two"}
+
+		require.Equal(t, 0, run().ExitCode, "stderr: %q", stderr.String())
+		assert.Equal(t, "one\ntwo\n", stderr.String())
+		assert.NoDirExists(t, filepath.Join(dir(), "tj-out", "other"))
+	})
+
+	t.Run("an unknown target and a mistake on the command line are exit code 2, with the usage", func(t *testing.T) {
+		RunSetup(t)
+		write(t, "tijolo-build.yml", "targets:\n  - {name: one, kind: exec, command: 'true'}\n")
+
+		args = []string{"build", ":nope"}
+		assert.Equal(t, 2, run().ExitCode)
+		assert.Contains(t, stderr.String(), `tj: no target ":nope"`)
+		assert.Contains(t, stderr.String(), "usage: tj")
+
+		stderr.Reset()
+		args = []string{"frobnicate"}
+		assert.Equal(t, 2, run().ExitCode)
+		assert.Contains(t, stderr.String(), `unknown command "frobnicate"`)
+	})
+
+	t.Run("help prints the usage on stdout and needs no configuration", func(t *testing.T) {
+		RunSetup(t)
+		args = []string{"help"}
+
+		assert.Equal(t, 0, run().ExitCode)
+		assert.Equal(t, usage, stdout.String())
+		assert.Empty(t, stderr.String())
 	})
 
 	t.Run("a failing command stops the run and names its target", func(t *testing.T) {
