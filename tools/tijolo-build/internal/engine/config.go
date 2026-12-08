@@ -23,8 +23,9 @@ const configFile = "tijolo-build.yml"
 
 // Config is the content of a tijolo-build.yml.
 type Config struct {
-	// Targets are the targets in the order of the file, which is the order
-	// they run in: a target is listed after the targets whose outputs it uses.
+	// Targets are the targets in the order they run in: the order of the
+	// file, except that a target is preceded by the targets whose outputs it
+	// uses (see orderTargets).
 	Targets []Target
 }
 
@@ -37,12 +38,22 @@ type Base struct {
 }
 
 // Spec is a target as written in the file: a pointer to the struct of its
-// kind, which embeds Base and adds the fields of that kind.
+// kind, which embeds Base and adds the fields of that kind. It also says
+// what the target takes from other targets and what it produces, which is what
+// orders the targets: Base gives a kind that has neither the empty answers, and
+// a kind that has them defines the methods on its own struct.
 type Spec interface {
 	base() Base
+	// uses lists the targets whose outputs the target takes.
+	uses() []string
+	// outputs lists the paths the target produces.
+	outputs() []string
 }
 
 func (b Base) base() Base { return b }
+
+func (Base) uses() []string    { return nil }
+func (Base) outputs() []string { return nil }
 
 // execSpec is a target of kind exec.
 type execSpec struct {
@@ -105,16 +116,12 @@ func probeText(v any) string {
 type kind struct {
 	newSpec func() Spec
 	check   func(Target) error
-	// uses lists the targets a target takes the outputs of, and outputs lists
-	// the paths it produces.
-	uses    func(Target) []string
-	outputs func(Target) []string
 	run     func(context.Context, Options, Target) error
 }
 
 // kinds are the built-in kinds of target, by name.
 var kinds = map[string]kind{
-	"exec": {newSpec: func() Spec { return &execSpec{} }, check: checkExec, uses: usesOfExec, outputs: outputsOfExec, run: runExec},
+	"exec": {newSpec: func() Spec { return &execSpec{} }, check: checkExec, run: runExec},
 }
 
 // kindNames lists the known kinds, sorted, for messages.
@@ -172,10 +179,11 @@ func loadConfig(dir string) (Config, error) {
 			return Config{}, err
 		}
 	}
-	if err := checkReferences(doc.Targets); err != nil {
+	ordered, err := orderTargets(doc.Targets)
+	if err != nil {
 		return Config{}, err
 	}
-	return Config{Targets: doc.Targets}, nil
+	return Config{Targets: ordered}, nil
 }
 
 // checkTarget checks a target against its kind.
@@ -190,11 +198,11 @@ func checkTarget(t Target) error {
 	return k.check(t)
 }
 
-// usesOfExec lists the targets an exec target takes the outputs of (its
-// inputs of the form :target).
-func usesOfExec(t Target) []string {
+// uses lists the targets an exec target takes the outputs of (its inputs of
+// the form :target).
+func (s *execSpec) uses() []string {
 	var uses []string
-	for _, in := range t.Spec.(*execSpec).Inputs {
+	for _, in := range s.Inputs {
 		if name, ok := strings.CutPrefix(in, ":"); ok {
 			uses = append(uses, name)
 		}
@@ -202,8 +210,8 @@ func usesOfExec(t Target) []string {
 	return uses
 }
 
-// outputsOfExec lists the paths an exec target produces.
-func outputsOfExec(t Target) []string { return t.Spec.(*execSpec).Outputs }
+// outputs lists the paths an exec target produces.
+func (s *execSpec) outputs() []string { return s.Outputs }
 
 // checkExec checks an exec target.
 func checkExec(t Target) error {

@@ -1,0 +1,4 @@
+# report is first in the file but uses the outputs of data, so data runs first
+outputs_matching:
+  - tj-out/data/data.txt
+  - tj-out/report/report.txt

@@ -1,0 +1,11 @@
+targets:
+  - name: a
+    kind: exec
+    inputs: [":b"]
+    command: touch x
+    outputs: [x]
+  - name: b
+    kind: exec
+    inputs: [":a"]
+    command: touch y
+    outputs: [y]

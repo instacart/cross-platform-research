@@ -1,4 +1,0 @@
-# targets run in the order of the file, so gen must be listed before user (ordering comes in a later change)
-exit_code: 1
-stderr:
-  contains: ['target user: input ":gen" refers to a target that is not listed before it']

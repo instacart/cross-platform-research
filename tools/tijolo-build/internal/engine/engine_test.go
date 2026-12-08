@@ -49,12 +49,12 @@ func TestRun(t *testing.T) {
 		assert.Equal(t, "zebra\napple\n", stdout.String())
 	})
 
-	t.Run("a target gets the outputs of the target it uses", func(t *testing.T) {
+	t.Run("a target runs after the targets whose outputs it uses, and gets them", func(t *testing.T) {
 		RunSetup(t)
 		write(t, "words.txt", "hello\n")
 		write(t, "tijolo-build.yml", `targets:
-  - {name: upper, kind: exec, inputs: [words.txt], command: "tr a-z A-Z < words.txt > upper.txt", outputs: [upper.txt]}
   - {name: count, kind: exec, inputs: [":upper"], command: "wc -c < upper.txt > count.txt", outputs: [count.txt]}
+  - {name: upper, kind: exec, inputs: [words.txt], command: "tr a-z A-Z < words.txt > upper.txt", outputs: [upper.txt]}
 `)
 
 		require.Equal(t, 0, run().ExitCode, "stderr: %q", stderr.String())

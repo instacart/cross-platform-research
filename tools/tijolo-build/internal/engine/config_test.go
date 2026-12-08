@@ -60,6 +60,24 @@ func TestConfig(t *testing.T) {
 		assert.Equal(t, []string{"2024 exec x"}, summary(cfg))
 	})
 
+	t.Run("a target is preceded by the targets whose outputs it uses", func(t *testing.T) {
+		RunSetup(t)
+		write(t, `targets:
+  - {name: app, kind: exec, command: x, inputs: [":lib"]}
+  - {name: other, kind: exec, command: y}
+  - {name: lib, kind: exec, command: z, outputs: [lib.out]}
+`)
+
+		cfg, err := loadConfig(dir())
+
+		require.NoError(t, err)
+		var names []string
+		for _, target := range cfg.Targets {
+			names = append(names, target.Name)
+		}
+		assert.Equal(t, []string{"lib", "app", "other"}, names)
+	})
+
 	t.Run("a path that only starts like another one is not inside it", func(t *testing.T) {
 		RunSetup(t)
 		write(t, "targets:\n  - {name: a, kind: exec, command: x, inputs: [src, src2], outputs: [dist, dist2]}\n")
@@ -159,8 +177,8 @@ func TestConfig(t *testing.T) {
 			"a reference without a name":                      {"targets:\n  - {name: a, kind: exec, command: x, inputs: [':']}\n", `input ":" does not name a target`},
 			"a reference with a bad name":                     {"targets:\n  - {name: a, kind: exec, command: x, inputs: [':bad name']}\n", `does not name a target`},
 			"a reference listed twice":                        {"targets:\n  - {name: b, kind: exec, command: x, outputs: [o]}\n  - {name: a, kind: exec, command: x, inputs: [':b', ':b']}\n", `inputs lists ":b" twice`},
-			"a reference to a target listed after it":         {"targets:\n  - {name: a, kind: exec, command: x, inputs: [':b']}\n  - {name: b, kind: exec, command: x, outputs: [o]}\n", `input ":b" refers to a target that is not listed before it`},
 			"a reference to a target that does not exist":     {"targets:\n  - {name: a, kind: exec, command: x, inputs: [':b']}\n", `input ":b" refers to a target that does not exist`},
+			"a dependency cycle":                              {"targets:\n  - {name: a, kind: exec, command: x, inputs: [':b'], outputs: [o]}\n  - {name: b, kind: exec, command: x, inputs: [':a'], outputs: [p]}\n", `dependency cycle: a -> b -> a`},
 			"an input under tj-out":                           {"targets:\n  - {name: a, kind: exec, command: x, inputs: [tj-out/copy/b]}\n", `is under tj-out, where the outputs of the targets are copied`},
 			"an input inside another input":                   {"targets:\n  - {name: a, kind: exec, command: x, inputs: [src, src/x.txt]}\n", `inputs entry "src/x.txt" is inside "src", which is also listed`},
 			"an output inside another output":                 {"targets:\n  - {name: a, kind: exec, command: x, outputs: [dist, dist/all.txt]}\n", `outputs entry "dist/all.txt" is inside "dist", which is also listed`},

@@ -1,9 +1,0 @@
-targets:
-  - name: user
-    kind: exec
-    inputs: [":gen"]
-    command: true
-  - name: gen
-    kind: exec
-    command: touch o
-    outputs: [o]

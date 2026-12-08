@@ -1,0 +1,10 @@
+targets:
+  - name: report
+    kind: exec
+    inputs: [":data"]
+    command: cat data.txt > report.txt
+    outputs: [report.txt]
+  - name: data
+    kind: exec
+    command: echo the data > data.txt
+    outputs: [data.txt]

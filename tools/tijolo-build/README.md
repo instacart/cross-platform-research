@@ -82,23 +82,24 @@ supported yet, and the outputs of a target are used through `:name`, not through
 (`inputs` cannot be under `tj-out`).
 
 A target can use the outputs of another one: an input written `:name` is all the outputs of
-the target `name`, and they appear in the worktree at their own relative paths. Targets run in
-the order of the file, so the target used must be listed before the one that uses it. A
-reference to a target that does not exist, declares no outputs or is listed later, and two
-inputs that provide the same path, are errors:
+the target `name`, and they appear in the worktree at their own relative paths. `tj` runs the
+targets in the order of the file, each one preceded by the targets it uses (taken in the order
+its inputs list them), so the order depends only on the file. A reference to a target that does
+not exist or declares no outputs, a dependency cycle, and two inputs that provide the same path
+are errors:
 
 ```yaml
 targets:
-  - name: upper
-    kind: exec
-    inputs: [words.txt]
-    command: tr a-z A-Z < words.txt > upper.txt
-    outputs: [upper.txt]
   - name: count
     kind: exec
     inputs: [":upper"]            # upper.txt, made by the target upper
     command: wc -c < upper.txt > count.txt
     outputs: [count.txt]
+  - name: upper                   # runs first, although it is listed second
+    kind: exec
+    inputs: [words.txt]
+    command: tr a-z A-Z < words.txt > upper.txt
+    outputs: [upper.txt]
 ```
 
 The file is checked strictly, and a mistake is reported where it is: syntax errors and unknown fields with their line, the other checks with the name of the target (or its position in the list):

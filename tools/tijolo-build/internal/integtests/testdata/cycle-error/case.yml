@@ -1,0 +1,5 @@
+exit_code: 1
+stdout:
+  equals: ""
+stderr:
+  contains: ["tijolo-build.yml: dependency cycle: a -> b -> a"]

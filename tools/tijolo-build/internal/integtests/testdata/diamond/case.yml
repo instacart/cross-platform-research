@@ -1,0 +1,6 @@
+# base runs once and first; left and right both take its outputs; join takes both
+outputs_matching:
+  - tj-out/base/base.txt
+  - tj-out/left/left.txt
+  - tj-out/right/right.txt
+  - tj-out/join/joined.txt

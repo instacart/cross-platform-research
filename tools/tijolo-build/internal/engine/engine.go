@@ -35,8 +35,8 @@ type Result struct {
 	ExitCode int
 }
 
-// Run reads tijolo-build.yml in o.Dir and runs its targets, in the order of
-// the file, stopping at the first one that fails.
+// Run reads tijolo-build.yml in o.Dir and runs its targets in dependency
+// order (see Config.Targets), stopping at the first one that fails.
 func Run(ctx context.Context, o Options) Result {
 	cfg, err := loadConfig(o.Dir)
 	if err != nil {
