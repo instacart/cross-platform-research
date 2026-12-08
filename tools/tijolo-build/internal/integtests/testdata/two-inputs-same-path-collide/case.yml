@@ -1,0 +1,6 @@
+exit_code: 1
+stderr:
+  contains: ["target both: cannot copy its inputs", "x.txt is given twice"]
+outputs_matching:
+  - tj-out/one/x.txt
+  - tj-out/two/x.txt

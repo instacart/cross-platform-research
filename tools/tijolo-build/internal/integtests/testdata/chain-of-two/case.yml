@@ -1,0 +1,3 @@
+outputs_matching:
+  - tj-out/upper/upper.txt
+  - tj-out/count/count.txt

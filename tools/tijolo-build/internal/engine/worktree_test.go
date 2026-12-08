@@ -161,6 +161,44 @@ func TestWorktree(t *testing.T) {
 		assert.Len(t, entries, 1, "only the (empty) ignore file, no staging directory")
 	})
 
+	t.Run("the outputs of another target", func(t *testing.T) {
+		t.Run("land in the worktree at their own relative paths", func(t *testing.T) {
+			RunSetup(t)
+			write(t, project(), "tj-out/gen/a.txt", "A")
+			write(t, project(), "tj-out/gen/sub/b.txt", "B")
+			write(t, project(), "src.txt", "S")
+
+			require.NoError(t, copyInputs(project(), worktree(), []string{"src.txt", ":gen"}))
+
+			for name, want := range map[string]string{"src.txt": "S", "a.txt": "A", "sub/b.txt": "B"} {
+				got, err := os.ReadFile(filepath.Join(worktree(), filepath.FromSlash(name)))
+				require.NoError(t, err)
+				assert.Equal(t, want, string(got), name)
+			}
+		})
+
+		t.Run("that did not run before are an error", func(t *testing.T) {
+			RunSetup(t)
+
+			err := copyInputs(project(), worktree(), []string{":gen"})
+
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "the outputs of target gen are not in tj-out/gen: it did not run before")
+			assert.Contains(t, err.Error(), "input :gen")
+		})
+	})
+
+	t.Run("a path that two targets provide is an error, not an overwrite", func(t *testing.T) {
+		RunSetup(t)
+		write(t, project(), "tj-out/one/x.txt", "1")
+		write(t, project(), "tj-out/two/x.txt", "2")
+
+		err := copyInputs(project(), worktree(), []string{":one", ":two"})
+
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "x.txt is given twice")
+	})
+
 	t.Run("extractOutputs", func(t *testing.T) {
 		out := func() string { return filepath.Join(project(), "tj-out") }
 

@@ -1,0 +1,10 @@
+targets:
+  - name: gen
+    kind: exec
+    command: echo oops >&2; exit 4
+    outputs: [o]
+  - name: user
+    kind: exec
+    inputs: [":gen"]
+    command: touch ran
+    outputs: [ran]

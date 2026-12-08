@@ -1,0 +1,3 @@
+exit_code: 1
+stderr:
+  contains: ['input ":noisy" refers to a target that declares no outputs']

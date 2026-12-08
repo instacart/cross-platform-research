@@ -23,7 +23,8 @@ const configFile = "tijolo-build.yml"
 
 // Config is the content of a tijolo-build.yml.
 type Config struct {
-	// Targets are the targets in the order of the file.
+	// Targets are the targets in the order of the file, which is the order
+	// they run in: a target is listed after the targets whose outputs it uses.
 	Targets []Target
 }
 
@@ -48,9 +49,10 @@ type execSpec struct {
 	Base `yaml:",inline"`
 	// Command is the shell command.
 	Command string `yaml:"command"`
-	// Inputs are the files and directories of the project the command
-	// needs, relative to the project directory. They are copied into the
-	// directory the command runs in, and nothing else is.
+	// Inputs are what the command needs, copied into the directory it runs
+	// in (and nothing else is): files and directories of the project,
+	// relative to the project directory, and :target, all the outputs of
+	// another target, which land at their own relative paths.
 	Inputs []string `yaml:"inputs"`
 	// Outputs are the files and directories the command must create,
 	// relative to the directory it runs in. They are copied out to
@@ -103,12 +105,16 @@ func probeText(v any) string {
 type kind struct {
 	newSpec func() Spec
 	check   func(Target) error
+	// uses lists the targets a target takes the outputs of, and outputs lists
+	// the paths it produces.
+	uses    func(Target) []string
+	outputs func(Target) []string
 	run     func(context.Context, Options, Target) error
 }
 
 // kinds are the built-in kinds of target, by name.
 var kinds = map[string]kind{
-	"exec": {newSpec: func() Spec { return &execSpec{} }, check: checkExec, run: runExec},
+	"exec": {newSpec: func() Spec { return &execSpec{} }, check: checkExec, uses: usesOfExec, outputs: outputsOfExec, run: runExec},
 }
 
 // kindNames lists the known kinds, sorted, for messages.
@@ -166,6 +172,9 @@ func loadConfig(dir string) (Config, error) {
 			return Config{}, err
 		}
 	}
+	if err := checkReferences(doc.Targets); err != nil {
+		return Config{}, err
+	}
 	return Config{Targets: doc.Targets}, nil
 }
 
@@ -181,6 +190,21 @@ func checkTarget(t Target) error {
 	return k.check(t)
 }
 
+// usesOfExec lists the targets an exec target takes the outputs of (its
+// inputs of the form :target).
+func usesOfExec(t Target) []string {
+	var uses []string
+	for _, in := range t.Spec.(*execSpec).Inputs {
+		if name, ok := strings.CutPrefix(in, ":"); ok {
+			uses = append(uses, name)
+		}
+	}
+	return uses
+}
+
+// outputsOfExec lists the paths an exec target produces.
+func outputsOfExec(t Target) []string { return t.Spec.(*execSpec).Outputs }
+
 // checkExec checks an exec target.
 func checkExec(t Target) error {
 	spec := t.Spec.(*execSpec)
@@ -190,11 +214,27 @@ func checkExec(t Target) error {
 	for field, paths := range map[string][]string{"inputs": spec.Inputs, "outputs": spec.Outputs} {
 		seen := map[string]bool{}
 		for _, p := range paths {
+			if strings.HasPrefix(p, ":") && field == "outputs" {
+				return merrors.Errorf("%s: target %s: output %q starts with a colon, which means a target in inputs; outputs are paths", configFile, t.Name, p)
+			}
+			if name, ok := strings.CutPrefix(p, ":"); ok && field == "inputs" {
+				if target, _, hasPart := strings.Cut(name, ":"); hasPart && validName.MatchString(target) {
+					return merrors.Errorf("%s: target %s: input %q refers to a part of the outputs of a target, which is not supported yet; use :%s for all of them", configFile, t.Name, p, target)
+				}
+				if !validName.MatchString(name) {
+					return merrors.Errorf("%s: target %s: input %q does not name a target (:name, with letters, digits, - and _)", configFile, t.Name, p)
+				}
+				if seen[p] {
+					return merrors.Errorf("%s: target %s: inputs lists %q twice", configFile, t.Name, p)
+				}
+				seen[p] = true
+				continue
+			}
 			if p == "." || !fs.ValidPath(p) || strings.Contains(p, `\`) {
 				return merrors.Errorf("%s: target %s: %s entry %q must be a relative path inside the project, written with forward slashes and without . or ..", configFile, t.Name, field, p)
 			}
 			if field == "inputs" && (p == outDir || strings.HasPrefix(p, outDir+"/")) {
-				return merrors.Errorf("%s: target %s: input %q is under %s, where the outputs of the targets are copied; a target cannot use them yet", configFile, t.Name, p, outDir)
+				return merrors.Errorf("%s: target %s: input %q is under %s, where the outputs of the targets are copied; use :target to take the outputs of a target", configFile, t.Name, p, outDir)
 			}
 			if seen[p] {
 				return merrors.Errorf("%s: target %s: %s lists %q twice", configFile, t.Name, field, p)

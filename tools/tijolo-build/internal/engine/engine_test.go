@@ -49,6 +49,31 @@ func TestRun(t *testing.T) {
 		assert.Equal(t, "zebra\napple\n", stdout.String())
 	})
 
+	t.Run("a target gets the outputs of the target it uses", func(t *testing.T) {
+		RunSetup(t)
+		write(t, "words.txt", "hello\n")
+		write(t, "tijolo-build.yml", `targets:
+  - {name: upper, kind: exec, inputs: [words.txt], command: "tr a-z A-Z < words.txt > upper.txt", outputs: [upper.txt]}
+  - {name: count, kind: exec, inputs: [":upper"], command: "wc -c < upper.txt > count.txt", outputs: [count.txt]}
+`)
+
+		require.Equal(t, 0, run().ExitCode, "stderr: %q", stderr.String())
+		assert.Equal(t, "HELLO\n", read(t, "tj-out/upper/upper.txt"))
+		assert.Equal(t, "6\n", read(t, "tj-out/count/count.txt"))
+	})
+
+	t.Run("a failing target stops the run, so the targets that use it do not run", func(t *testing.T) {
+		RunSetup(t)
+		write(t, "tijolo-build.yml", `targets:
+  - {name: gen, kind: exec, command: "exit 2", outputs: [o]}
+  - {name: user, kind: exec, inputs: [":gen"], command: "echo ran > ran", outputs: [ran]}
+`)
+
+		assert.Equal(t, 1, run().ExitCode)
+		assert.Contains(t, stderr.String(), "target gen failed: exit status 2")
+		assert.NoDirExists(t, filepath.Join(dir(), "tj-out", "user"))
+	})
+
 	t.Run("a failing command stops the run and names its target", func(t *testing.T) {
 		RunSetup(t)
 		write(t, "tijolo-build.yml", `targets:

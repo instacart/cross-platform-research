@@ -78,8 +78,28 @@ forward slashes and cannot leave them. Within **one target**, a path inside anot
 listed in the same field (`src` and `src/x.txt` in `inputs`, `dist` and `dist/all.txt` in
 `outputs`) is an error, and a copy never overwrites a file. Different targets cannot collide
 on their outputs: each has its own worktree and its own `tj-out/<target>/`. Symlinks are not
-supported yet, and the outputs of a target cannot be used as inputs yet (`inputs` cannot be
-under `tj-out`).
+supported yet, and the outputs of a target are used through `:name`, not through a path
+(`inputs` cannot be under `tj-out`).
+
+A target can use the outputs of another one: an input written `:name` is all the outputs of
+the target `name`, and they appear in the worktree at their own relative paths. Targets run in
+the order of the file, so the target used must be listed before the one that uses it. A
+reference to a target that does not exist, declares no outputs or is listed later, and two
+inputs that provide the same path, are errors:
+
+```yaml
+targets:
+  - name: upper
+    kind: exec
+    inputs: [words.txt]
+    command: tr a-z A-Z < words.txt > upper.txt
+    outputs: [upper.txt]
+  - name: count
+    kind: exec
+    inputs: [":upper"]            # upper.txt, made by the target upper
+    command: wc -c < upper.txt > count.txt
+    outputs: [count.txt]
+```
 
 The file is checked strictly, and a mistake is reported where it is: syntax errors and unknown fields with their line, the other checks with the name of the target (or its position in the list):
 
