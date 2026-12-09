@@ -48,13 +48,31 @@ func TestExec(t *testing.T) {
 		return string(data)
 	}
 
-	t.Run("the command prints to the engine's streams", func(t *testing.T) {
+	t.Run("the command prints to the engine's streams, each line with the name of the target", func(t *testing.T) {
 		RunSetup(t)
 
-		require.NoError(t, runExecTarget("echo out; echo err >&2"))
+		require.NoError(t, runExecTarget("echo out; echo err >&2; printf 'no newline'"))
 
-		assert.Equal(t, "out\n", stdout.String())
-		assert.Equal(t, "err\n", stderr.String())
+		assert.Equal(t, "t | out\nt | no newline\n", stdout.String())
+		assert.Equal(t, "t | err\n", stderr.String())
+	})
+
+	t.Run("a log that cannot be written fails the target with the cause, after the command finished", func(t *testing.T) {
+		RunSetup(t)
+		o := Options{Dir: dir(), TempDir: tempDir(), Env: env, Stdout: failingWriter{}, Stderr: &stderr}
+		// more than a pipe holds: the command would die of a broken pipe if the engine stopped reading
+		target := Target{Name: "t", Kind: "exec", Spec: &execSpec{Command: "yes | head -c 300000; echo finished >&2"}}
+		err := runExec(context.Background(), o, target)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "disk full")
+		assert.NotContains(t, err.Error(), "broken pipe")
+		assert.Equal(t, "t | finished\n", stderr.String())
+
+		// the last line has no newline, so it is the flush that fails
+		target.Spec = &execSpec{Command: "printf partial"}
+		err = runExec(context.Background(), o, target)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "disk full")
 	})
 
 	t.Run("the command runs in a worktree that holds only its inputs", func(t *testing.T) {

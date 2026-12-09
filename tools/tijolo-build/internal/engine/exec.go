@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os/exec"
+	"sync"
 	"time"
 
 	"github.com/instacart/go-merrors/merrors"
@@ -55,9 +56,17 @@ func runExec(ctx context.Context, o Options, t Target) error {
 	// When ctx is cancelled only the shell is killed; a command it started may keep the
 	// output streams open, so do not wait for them for long.
 	cmd.WaitDelay = waitDelayHook.Apply(5 * time.Second)
-	cmd.Stdout = o.Stdout
-	cmd.Stderr = o.Stderr
+	// The output of the command goes to the output of tj line by line, each
+	// line starting with the name of the target.
+	var logMu sync.Mutex
+	stdout := newLinePrefixer(o.Stdout, t.Name+" | ", &logMu)
+	stderr := newLinePrefixer(o.Stderr, t.Name+" | ", &logMu)
+	cmd.Stdout = stdout
+	cmd.Stderr = stderr
 	err = cmd.Run()
+	if flushErr := errors.Join(stdout.Flush(), stderr.Flush()); err == nil && flushErr != nil {
+		err = flushErr
+	}
 	var exitErr *exec.ExitError
 	switch {
 	case err == nil:

@@ -117,6 +117,11 @@ targets:
   - {<<: *base, name: b}
 ```
 
+The output of a command is shown as it is written, each line starting with the name of the
+target (`app | compiling...`), on the same stream (standard output or standard error) the command
+wrote it to. A last line without a newline gets one, and a line longer than 64 KiB is
+shown in pieces.
+
 ## Command line
 
 ```

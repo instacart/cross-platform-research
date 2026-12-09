@@ -47,7 +47,7 @@ func TestRun(t *testing.T) {
 `)
 
 		require.Equal(t, 0, run().ExitCode, "stderr: %q", stderr.String())
-		assert.Equal(t, "zebra\napple\n", stdout.String())
+		assert.Equal(t, "zebra | zebra\napple | apple\n", stdout.String())
 	})
 
 	t.Run("a target runs after the targets whose outputs it uses, and gets them", func(t *testing.T) {
@@ -85,7 +85,7 @@ func TestRun(t *testing.T) {
 		args = []string{"build", ":two"}
 
 		require.Equal(t, 0, run().ExitCode, "stderr: %q", stderr.String())
-		assert.Equal(t, "one\ntwo\n", stderr.String())
+		assert.Equal(t, "one | one\ntwo | two\n", stderr.String())
 		assert.NoDirExists(t, filepath.Join(dir(), "tj-out", "other"))
 	})
 

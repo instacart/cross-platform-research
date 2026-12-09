@@ -1,2 +1,2 @@
 stdout:
-  equals: "one\ntwo\n"
+  equals: "first | one\nsecond | two\n"

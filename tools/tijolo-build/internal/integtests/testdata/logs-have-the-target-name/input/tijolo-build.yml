@@ -1,0 +1,8 @@
+targets:
+  - name: noisy
+    kind: exec
+    command: |
+      echo to stdout
+      echo to stderr >&2
+      echo
+      printf 'last line, no newline'
