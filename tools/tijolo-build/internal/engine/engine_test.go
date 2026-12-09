@@ -89,6 +89,19 @@ func TestRun(t *testing.T) {
 		assert.NoDirExists(t, filepath.Join(dir(), "tj-out", "other"))
 	})
 
+	t.Run("list prints the targets in the order they run in and runs nothing", func(t *testing.T) {
+		RunSetup(t)
+		write(t, "tijolo-build.yml", `targets:
+  - {name: app, kind: exec, inputs: [":lib"], command: "exit 1", outputs: [app]}
+  - {name: lib, kind: exec, command: "exit 1", outputs: [lib]}
+`)
+		args = []string{"list"}
+
+		require.Equal(t, 0, run().ExitCode, "stderr: %q", stderr.String())
+		assert.Equal(t, ":lib  exec  outputs lib\n:app  exec  uses :lib  outputs app\n", stdout.String())
+		assert.NoDirExists(t, filepath.Join(dir(), "tj-out"))
+	})
+
 	t.Run("an unknown target and a mistake on the command line are exit code 2, with the usage", func(t *testing.T) {
 		RunSetup(t)
 		write(t, "tijolo-build.yml", "targets:\n  - {name: one, kind: exec, command: 'true'}\n")

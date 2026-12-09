@@ -1,0 +1,13 @@
+targets:
+  - name: app
+    kind: exec
+    inputs: [":lib"]
+    command: this does not run
+    outputs: [app]
+  - name: lib
+    kind: exec
+    command: this does not run
+    outputs: [lib.a, lib.h]
+  - name: check
+    kind: exec
+    command: this does not run

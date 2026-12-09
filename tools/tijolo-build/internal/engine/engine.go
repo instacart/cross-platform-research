@@ -53,6 +53,10 @@ func Run(ctx context.Context, o Options) Result {
 	if err != nil {
 		return fail(o, err)
 	}
+	if cmd.name == "list" {
+		listTargets(o.Stdout, cfg.Targets)
+		return Result{}
+	}
 	targets, err := selectTargets(cfg, cmd.targets)
 	if err != nil {
 		return fail(o, err)

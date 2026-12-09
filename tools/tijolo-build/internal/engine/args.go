@@ -10,6 +10,7 @@ import (
 
 // usage is what tj prints for help, and after a mistake on the command line.
 const usage = `usage: tj [build] [:target ...]   build the targets, with the targets they use (all of them by default)
+       tj list                    list the targets, in the order they run in
        tj help                    print this text
 `
 
@@ -22,7 +23,7 @@ func usageErrorf(format string, args ...any) error {
 
 // command is a command line, parsed.
 type command struct {
-	// name is "build" or "help".
+	// name is "build", "list" or "help".
 	name string
 	// targets are the names of the targets to build, without the colon; none
 	// means all of them.
@@ -42,6 +43,11 @@ func parseArgs(args []string) (command, error) {
 			return command{}, usageErrorf("%s takes no arguments, got %q", args[0], args[1])
 		}
 		return command{name: "help"}, nil
+	case "list":
+		if len(args) > 1 {
+			return command{}, usageErrorf("list takes no arguments, got %q", args[1])
+		}
+		return command{name: "list"}, nil
 	case "build":
 		var targets []string
 		for _, arg := range args[1:] {
@@ -102,6 +108,22 @@ func selectTargets(cfg Config, names []string) ([]Target, error) {
 		}
 	}
 	return selected, nil
+}
+
+// listTargets writes one line for each target, in the order they run in: its
+// name as it is written on the command line, its kind and, when it has any,
+// the targets it uses ("uses") and the paths it produces ("outputs").
+func listTargets(w io.Writer, targets []Target) {
+	for _, t := range targets {
+		line := fmt.Sprintf(":%s  %s", t.Name, t.Kind)
+		if uses := t.Spec.uses(); len(uses) > 0 {
+			line += "  uses :" + strings.Join(uses, ", :")
+		}
+		if outputs := t.Spec.outputs(); len(outputs) > 0 {
+			line += "  outputs " + strings.Join(outputs, ", ")
+		}
+		fmt.Fprintln(w, line)
+	}
 }
 
 // printUsage writes the usage text.

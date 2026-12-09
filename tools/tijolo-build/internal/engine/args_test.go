@@ -3,6 +3,7 @@
 package engine
 
 import (
+	"bytes"
 	"errors"
 	"testing"
 
@@ -28,6 +29,16 @@ func TestArgs(t *testing.T) {
 			cmd, err = parseArgs([]string{"build", ":a", ":b-2"})
 			require.NoError(t, err)
 			assert.Equal(t, command{name: "build", targets: []string{"a", "b-2"}}, cmd)
+		})
+
+		t.Run("list, and list takes no arguments", func(t *testing.T) {
+			cmd, err := parseArgs([]string{"list"})
+			require.NoError(t, err)
+			assert.Equal(t, command{name: "list"}, cmd)
+
+			_, err = parseArgs([]string{"list", ":a"})
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), `list takes no arguments, got ":a"`)
 		})
 
 		t.Run("help in its three spellings", func(t *testing.T) {
@@ -116,6 +127,19 @@ func TestArgs(t *testing.T) {
 			assert.Contains(t, err.Error(), `no target ":nope" in tijolo-build.yml (targets: :a, :d, :b, :c)`)
 			var usageErr *usageError
 			assert.True(t, errors.As(err, &usageErr))
+		})
+	})
+
+	t.Run("listTargets", func(t *testing.T) {
+		t.Run("writes a line for each target with what it uses and produces", func(t *testing.T) {
+			var out bytes.Buffer
+			listTargets(&out, []Target{
+				{Name: "lib", Kind: "exec", Spec: &execSpec{Command: "true", Outputs: []string{"a.txt", "b.txt"}}},
+				{Name: "app", Kind: "exec", Spec: &execSpec{Command: "true", Inputs: []string{"src", ":lib", ":gen"}, Outputs: []string{"app"}}},
+				{Name: "check", Kind: "exec", Spec: &execSpec{Command: "true"}},
+			})
+
+			assert.Equal(t, ":lib  exec  outputs a.txt, b.txt\n:app  exec  uses :lib, :gen  outputs app\n:check  exec\n", out.String())
 		})
 	})
 }

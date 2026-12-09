@@ -121,6 +121,7 @@ targets:
 
 ```
 tj [build] [:target ...]   build the targets, with the targets they use (all of them by default)
+tj list                    list the targets, in the order they run in
 tj help                    print the usage
 ```
 
@@ -129,3 +130,6 @@ as a full build; the other targets do not run. A target is written `:name`, so t
 same as a reference in `inputs`. A mistake on the command line (an unknown target or command, a
 name without the colon, an option) prints the usage and exits with code 2; a build that fails
 exits with 1.
+
+`tj list` prints a line for each target, in the order a full build runs them: `:name`, its kind,
+the targets it uses and the paths it produces. It reads the file and runs nothing.
