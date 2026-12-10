@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strconv"
 	"syscall"
 	"testing"
 
@@ -21,6 +22,12 @@ import (
 // errInjector is what the hooks for errors offer: their types are not exported.
 type errInjector interface {
 	WithError(fakeErr error) testhooks.WithSetup
+}
+
+// userDirOf is the directory of the current user's runs under tempDir.
+func userDirOf(t *testing.T, tempDir string) string {
+	t.Helper()
+	return filepath.Join(tempDir, "tj-"+strconv.Itoa(os.Getuid()))
 }
 
 func TestWorktree(t *testing.T) {
@@ -51,24 +58,214 @@ func TestWorktree(t *testing.T) {
 		t.Cleanup(func() { _ = os.Chmod(path, 0o755) })
 	}
 
-	t.Run("newWorktree", func(t *testing.T) {
-		t.Run("a temporary directory that does not exist is an error", func(t *testing.T) {
+	t.Run("newRunDir", func(t *testing.T) {
+		t.Run("makes a private directory with a marker that holds the process id", func(t *testing.T) {
 			RunSetup(t)
-			_, _, err := newWorktree(filepath.Join(tempDir(), "missing"))
+
+			rd, err := newRunDir(tempDir(), false)
+
+			require.NoError(t, err)
+			userDir := filepath.Join(tempDir(), "tj-"+strconv.Itoa(os.Getuid()))
+			assert.Equal(t, userDir, filepath.Dir(rd.path), "<temp>/tj-<uid>/<random>")
+			info, err := os.Stat(userDir)
+			require.NoError(t, err)
+			assert.Equal(t, os.FileMode(0o700), info.Mode().Perm())
+			marker, err := os.ReadFile(filepath.Join(rd.path, runDirMarker))
+			require.NoError(t, err)
+			assert.Equal(t, strconv.Itoa(os.Getpid())+"\n", string(marker))
+		})
+
+		t.Run("a temporary directory that is not given or does not exist is an error", func(t *testing.T) {
+			RunSetup(t)
+
+			_, err := newRunDir("", false)
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "Options.TempDir is empty")
+
+			_, err = newRunDir(filepath.Join(tempDir(), "missing"), false)
 			require.Error(t, err)
 		})
 
-		t.Run("a failure to make the worktree is an error and removes what was made", func(t *testing.T) {
+		t.Run("a failure to write the marker is an error and removes what was made", func(t *testing.T) {
 			RunSetup(t)
-			mkWorktreeErrHook.WithError(errors.New("no space")).SetupInTest(t)
+			markerErrHook.WithError(errors.New("no space")).SetupInTest(t)
 
-			_, _, err := newWorktree(tempDir())
+			_, err := newRunDir(tempDir(), false)
 
 			require.Error(t, err)
 			assert.Contains(t, err.Error(), "no space")
-			entries, readErr := os.ReadDir(tempDir())
+			entries, readErr := os.ReadDir(userDirOf(t, tempDir()))
 			require.NoError(t, readErr)
 			assert.Empty(t, entries)
+		})
+
+		t.Run("the runs of one user share one directory", func(t *testing.T) {
+			RunSetup(t)
+
+			first, err := newRunDir(tempDir(), false)
+			require.NoError(t, err)
+			second, err := newRunDir(tempDir(), false)
+			require.NoError(t, err)
+
+			assert.Equal(t, filepath.Dir(first.path), filepath.Dir(second.path))
+			assert.NotEqual(t, first.path, second.path)
+		})
+
+		t.Run("the directory of the user must be a private directory of the user", func(t *testing.T) {
+			RunSetup(t)
+			userDir := userDirOf(t, tempDir())
+
+			require.NoError(t, os.Mkdir(userDir, 0o755))
+			_, err := newRunDir(tempDir(), false)
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "must be private to the current user")
+
+			require.NoError(t, os.Remove(userDir))
+			require.NoError(t, os.Symlink(t.TempDir(), userDir))
+			_, err = newRunDir(tempDir(), false)
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "is not a directory")
+
+			require.NoError(t, os.Remove(userDir))
+			require.NoError(t, os.WriteFile(userDir, nil, 0o600))
+			_, err = newRunDir(tempDir(), false)
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "is not a directory")
+		})
+
+		t.Run("a directory that belongs to another user is refused", func(t *testing.T) {
+			RunSetup(t)
+			// the code looks for the directory of another uid, which is ours on disk,
+			// so it exists with the right mode and the wrong owner
+			other := os.Getuid() + 1
+			uidHook.WithValue(other).SetupInTest(t)
+			require.NoError(t, os.Mkdir(filepath.Join(tempDir(), "tj-"+strconv.Itoa(other)), 0o700))
+
+			_, err := newRunDir(tempDir(), false)
+
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "belongs to another user")
+		})
+
+		t.Run("a failure to make the directory of the user is an error", func(t *testing.T) {
+			RunSetup(t)
+			mkUserDirErrHook.WithError(errors.New("no space")).SetupInTest(t)
+
+			_, err := newRunDir(tempDir(), false)
+
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "no space")
+		})
+
+		t.Run("a failure to look at the directory of the user is an error", func(t *testing.T) {
+			RunSetup(t)
+			statUserDirErrHook.WithError(errors.New("gone")).SetupInTest(t)
+
+			_, err := newRunDir(tempDir(), false)
+
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "gone")
+		})
+
+		t.Run("a failure to make the directory of the run is an error", func(t *testing.T) {
+			RunSetup(t)
+			mkRunDirErrHook.WithError(errors.New("no space")).SetupInTest(t)
+
+			_, err := newRunDir(tempDir(), false)
+
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "no space")
+		})
+	})
+
+	t.Run("newWorktree", func(t *testing.T) {
+		t.Run("an action gets a numbered directory, with a worktree.json that names its target", func(t *testing.T) {
+			RunSetup(t)
+			rd, err := newRunDir(tempDir(), false)
+			require.NoError(t, err)
+
+			first, _, err := rd.newWorktree("app")
+			require.NoError(t, err)
+			second, _, err := rd.newWorktree("app")
+			require.NoError(t, err)
+			other, _, err := rd.newWorktree("lib")
+			require.NoError(t, err)
+
+			assert.Equal(t, filepath.Join(rd.path, "1", "worktree"), first)
+			assert.Equal(t, filepath.Join(rd.path, "2", "worktree"), second, "a target can have several actions")
+			assert.Equal(t, filepath.Join(rd.path, "3", "worktree"), other)
+			for n, target := range map[string]string{"1": "app", "2": "app", "3": "lib"} {
+				data, err := os.ReadFile(filepath.Join(rd.path, n, "worktree.json"))
+				require.NoError(t, err)
+				assert.JSONEq(t, `{"target": "`+target+`"}`, string(data))
+			}
+		})
+
+		t.Run("remove deletes the directory of the action and close the run directory", func(t *testing.T) {
+			RunSetup(t)
+			rd, err := newRunDir(tempDir(), false)
+			require.NoError(t, err)
+			worktree, remove, err := rd.newWorktree("app")
+			require.NoError(t, err)
+
+			require.NoError(t, remove())
+			assert.NoDirExists(t, filepath.Dir(worktree))
+			assert.DirExists(t, rd.path)
+
+			require.NoError(t, rd.close())
+			assert.NoDirExists(t, rd.path)
+		})
+
+		t.Run("with keep, remove and close leave everything in place", func(t *testing.T) {
+			RunSetup(t)
+			rd, err := newRunDir(tempDir(), true)
+			require.NoError(t, err)
+			worktree, remove, err := rd.newWorktree("app")
+			require.NoError(t, err)
+
+			require.NoError(t, remove())
+			require.NoError(t, rd.close())
+
+			assert.DirExists(t, worktree)
+			assert.FileExists(t, filepath.Join(rd.path, runDirMarker))
+		})
+
+		t.Run("a failure to make the directory of the action is an error", func(t *testing.T) {
+			RunSetup(t)
+			rd, err := newRunDir(tempDir(), false)
+			require.NoError(t, err)
+			mkActionDirErrHook.WithError(errors.New("no space")).SetupInTest(t)
+
+			_, _, err = rd.newWorktree("app")
+
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "no space")
+		})
+
+		t.Run("a failure to write worktree.json is an error and removes the directory of the action", func(t *testing.T) {
+			RunSetup(t)
+			rd, err := newRunDir(tempDir(), false)
+			require.NoError(t, err)
+			infoErrHook.WithError(errors.New("no space")).SetupInTest(t)
+
+			_, _, err = rd.newWorktree("app")
+
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "no space")
+			assert.NoDirExists(t, filepath.Join(rd.path, "1"))
+		})
+
+		t.Run("a failure to make the worktree is an error and removes the directory of the action", func(t *testing.T) {
+			RunSetup(t)
+			rd, err := newRunDir(tempDir(), false)
+			require.NoError(t, err)
+			mkWorktreeErrHook.WithError(errors.New("no space")).SetupInTest(t)
+
+			_, _, err = rd.newWorktree("app")
+
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "no space")
+			assert.NoDirExists(t, filepath.Join(rd.path, "1"))
 		})
 	})
 

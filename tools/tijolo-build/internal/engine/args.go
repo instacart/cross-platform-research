@@ -9,9 +9,12 @@ import (
 )
 
 // usage is what tj prints for help, and after a mistake on the command line.
-const usage = `usage: tj [build] [:target ...]   build the targets, with the targets they use (all of them by default)
-       tj list                    list the targets, in the order they run in
-       tj help                    print this text
+const usage = `usage: tj build [--keep] [:target ...]    build the targets, with the targets they use (all of
+                                          them by default); --keep leaves the worktrees of the
+                                          actions and prints where they are
+       tj list                            list the targets, in the order they run in
+       tj help                            print this text
+tj with no arguments is the same as tj build
 `
 
 // usageError is a mistake on the command line: tj exits with 2, not with 1.
@@ -28,6 +31,8 @@ type command struct {
 	// targets are the names of the targets to build, without the colon; none
 	// means all of them.
 	targets []string
+	// keep says that the worktrees of the actions are not removed.
+	keep bool
 }
 
 // parseArgs reads the arguments after the program name. No arguments is
@@ -50,9 +55,13 @@ func parseArgs(args []string) (command, error) {
 		return command{name: "list"}, nil
 	case "build":
 		var targets []string
+		keep := false
 		for _, arg := range args[1:] {
 			name, ok := strings.CutPrefix(arg, ":")
 			switch {
+			case arg == "--keep":
+				keep = true
+				continue
 			case strings.HasPrefix(arg, "-"):
 				return command{}, usageErrorf("unknown option %q", arg)
 			case !ok && validName.MatchString(arg):
@@ -62,7 +71,7 @@ func parseArgs(args []string) (command, error) {
 			}
 			targets = append(targets, name)
 		}
-		return command{name: "build", targets: targets}, nil
+		return command{name: "build", targets: targets, keep: keep}, nil
 	default:
 		if strings.HasPrefix(args[0], ":") {
 			return command{}, usageErrorf("unknown command %q (did you mean: tj build %s)", args[0], strings.Join(args, " "))

@@ -41,6 +41,19 @@ func TestArgs(t *testing.T) {
 			assert.Contains(t, err.Error(), `list takes no arguments, got ":a"`)
 		})
 
+		t.Run("--keep is an option of build, in any position among the targets", func(t *testing.T) {
+			cmd, err := parseArgs([]string{"build", ":a", "--keep", ":b"})
+			require.NoError(t, err)
+			assert.Equal(t, command{name: "build", targets: []string{"a", "b"}, keep: true}, cmd)
+
+			cmd, err = parseArgs([]string{"build", "--keep"})
+			require.NoError(t, err)
+			assert.Equal(t, command{name: "build", keep: true}, cmd)
+
+			_, err = parseArgs([]string{"list", "--keep"})
+			require.Error(t, err)
+		})
+
 		t.Run("help in its three spellings", func(t *testing.T) {
 			for _, arg := range []string{"help", "-h", "--help"} {
 				cmd, err := parseArgs([]string{arg})

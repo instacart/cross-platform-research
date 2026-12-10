@@ -125,16 +125,27 @@ shown in pieces.
 ## Command line
 
 ```
-tj [build] [:target ...]   build the targets, with the targets they use (all of them by default)
-tj list                    list the targets, in the order they run in
-tj help                    print the usage
+tj build [--keep] [:target ...]    build the targets, with the targets they use (all of them by default)
+tj list                            list the targets, in the order they run in
+tj help                            print the usage
 ```
+
+`tj` with no arguments is the same as `tj build`.
 
 `tj build :app` runs `app` and, before it, the targets whose outputs it uses, in the same order
 as a full build; the other targets do not run. A target is written `:name`, so that it reads the
 same as a reference in `inputs`. A mistake on the command line (an unknown target or command, a
 name without the colon, an option) prints the usage and exits with code 2; a build that fails
 exits with 1.
+
+Each action runs in a directory of its own, and the whole run is in one directory:
+`<temp>/tj-<uid>/<random>/<n>/worktree`, with the actions numbered 1, 2, 3 in the order they run and a
+`<n>/worktree.json` that says which target each one is for. The `tj-<uid>` directory holds the runs of one
+user, so they can be listed without looking through the temporary directory, and it must be
+private to that user (`tj` refuses a directory of that name that is a link, belongs to someone
+else or is open to others). The run directory is removed when the run ends. `tj build --keep`
+leaves it, for looking at what a command saw and left, and prints where it is and the command
+that removes it (`rm -rf '<temp>/tj-<uid>/<random>'`).
 
 `tj list` prints a line for each target, in the order a full build runs them: `:name`, its kind,
 the targets it uses and the paths it produces. It reads the file and runs nothing.

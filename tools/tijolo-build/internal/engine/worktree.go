@@ -1,11 +1,13 @@
 package engine
 
 import (
+	"encoding/json"
 	"errors"
 	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"github.com/instacart/go-merrors/merrors"
@@ -15,6 +17,12 @@ import (
 // Hooks that let tests make file operations fail where permissions cannot.
 var (
 	mkWorktreeErrHook   = testhooks.NewErrHook()
+	mkActionDirErrHook  = testhooks.NewErrHook()
+	infoErrHook         = testhooks.NewErrHook()
+	markerErrHook       = testhooks.NewErrHook()
+	mkUserDirErrHook    = testhooks.NewErrHook()
+	statUserDirErrHook  = testhooks.NewErrHook()
+	mkRunDirErrHook     = testhooks.NewErrHook()
 	stagingChmodErrHook = testhooks.NewErrHook()
 	renameErrHook       = testhooks.NewErrHook()
 	ignoreWriteErrHook  = testhooks.NewErrHook()
@@ -28,25 +36,124 @@ var (
 // are copied to, one directory per target.
 const outDir = "tj-out"
 
-// newWorktree makes the temporary directory an action runs in: a private
-// directory made under tempDir (mode 0700, a unique name, so nothing is shared
-// with other users of the machine) that holds the worktree. It returns the
-// worktree and the function that removes everything.
-func newWorktree(tempDir string) (worktree string, remove func() error, err error) {
-	if tempDir == "" {
-		return "", nil, merrors.New("Options.TempDir is empty")
+// runDirMarker is the file that says a directory is the run directory of a
+// tj process, with the id of the process in it.
+const runDirMarker = ".tj-run"
+
+// uidHook lets a test pretend to be another user.
+var uidHook = testhooks.NewValueHook[int]()
+
+// runDir is the temporary directory of one run, <temp>/tj-<uid>/<random>: the
+// directory of the user holds the directories of all the runs, so the runs
+// can be listed without looking through the temporary directory, and a
+// private directory (mode 0700) keeps other users out. Inside the run there
+// is one directory for each action (<n>/worktree and <n>/worktree.json,
+// numbered 1, 2, 3 in the order the actions are made, whatever the name of the
+// target). One directory holds everything, so cleaning up after a run is
+// removing one directory.
+type runDir struct {
+	path string
+	keep bool
+	// actions counts the actions made so far; the next one is numbered after it.
+	actions int
+}
+
+// userRunsDir makes (when it is not there) and checks the directory that holds
+// the runs of the current user: it must be a real directory, not a link,
+// owned by the user and private to them, because the temporary directory is
+// shared and someone else may have made it first.
+func userRunsDir(tempDir string) (string, error) {
+	uid := uidHook.Apply(os.Getuid())
+	path := filepath.Join(tempDir, "tj-"+strconv.Itoa(uid))
+	if err := mkUserDirErrHook.Apply(os.Mkdir(path, 0o700)); err != nil && !errors.Is(err, fs.ErrExist) {
+		return "", merrors.Wrap(err)
 	}
-	root, err := os.MkdirTemp(tempDir, "tj-")
+	info, err := os.Lstat(path)
+	if err = statUserDirErrHook.Apply(err); err != nil {
+		return "", merrors.Wrap(err)
+	}
+	// Systems that say who owns a file (Unix) are the ones where the owner and the
+	// mode of a directory mean what these checks need; elsewhere (Windows reports
+	// 0777 for a directory) both are skipped.
+	owner, ok := fileOwner(info)
+	switch {
+	case !info.IsDir():
+		return "", merrors.Errorf("%s is not a directory (is it a link?): it must be the private directory of tj for the current user", path)
+	case ok && owner != uid:
+		return "", merrors.Errorf("%s belongs to another user (uid %d)", path, owner)
+	case ok && info.Mode().Perm() != 0o700:
+		return "", merrors.Errorf("%s is %v: it must be private to the current user (0700)", path, info.Mode().Perm())
+	}
+	return path, nil
+}
+
+// newRunDir makes the directory of a run under tempDir. With keep the
+// worktrees are not removed when the actions end, nor the directory when the
+// run ends.
+func newRunDir(tempDir string, keep bool) (*runDir, error) {
+	if tempDir == "" {
+		return nil, merrors.New("Options.TempDir is empty")
+	}
+	userDir, err := userRunsDir(tempDir)
 	if err != nil {
+		return nil, err
+	}
+	path, err := os.MkdirTemp(userDir, "")
+	if err = mkRunDirErrHook.Apply(err); err != nil {
+		return nil, merrors.Wrap(err)
+	}
+	// The marker lets a later cleanup tell the directories of tj from others,
+	// and know whether the process is still running.
+	if err := markerErrHook.Apply(os.WriteFile(filepath.Join(path, runDirMarker), []byte(strconv.Itoa(os.Getpid())+"\n"), 0o600)); err != nil {
+		_ = removeTree(path)
+		return nil, merrors.Wrap(err)
+	}
+	return &runDir{path: path, keep: keep}, nil
+}
+
+// worktreeInfo is the content of worktree.json, next to the worktree of an
+// action: what a person looking at a kept run needs to know about it.
+type worktreeInfo struct {
+	// Target is the name of the target the action belongs to.
+	Target string `json:"target"`
+}
+
+// newWorktree makes the directory of an action (private, like the run
+// directory), named by the number of the action in the run (1, 2, 3, ...),
+// with the worktree in it and a worktree.json that says which target the
+// action is for. The number does not depend on the name of the target, and a
+// target can have several actions. It returns the worktree and the function
+// that removes the action's directory, which does nothing when the run keeps
+// its worktrees.
+func (r *runDir) newWorktree(target string) (worktree string, remove func() error, err error) {
+	r.actions++
+	root := filepath.Join(r.path, strconv.Itoa(r.actions))
+	if err := mkActionDirErrHook.Apply(os.Mkdir(root, 0o700)); err != nil {
 		return "", nil, merrors.Wrap(err)
 	}
 	remove = func() error { return removeTree(root) }
+	if r.keep {
+		remove = func() error { return nil }
+	}
+	info, _ := json.Marshal(worktreeInfo{Target: target}) // cannot fail: a struct of strings
+	if err := infoErrHook.Apply(os.WriteFile(filepath.Join(root, "worktree.json"), append(info, '\n'), 0o600)); err != nil {
+		_ = removeTree(root)
+		return "", nil, merrors.Wrap(err)
+	}
 	worktree = filepath.Join(root, "worktree")
 	if err := mkWorktreeErrHook.Apply(os.Mkdir(worktree, 0o755)); err != nil {
-		_ = remove()
+		_ = removeTree(root)
 		return "", nil, merrors.Wrap(err)
 	}
 	return worktree, remove, nil
+}
+
+// close removes the run directory, unless the run keeps its worktrees.
+func (r *runDir) close() error {
+	if r.keep {
+		return nil
+	}
+	return removeTree(r.path)
 }
 
 // removeTree removes a directory tree. A command can leave directories

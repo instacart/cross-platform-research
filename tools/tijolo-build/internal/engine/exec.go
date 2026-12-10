@@ -19,22 +19,25 @@ var waitDelayHook = testhooks.NewValueHook[time.Duration]()
 // removeWorktreeErrHook lets a test make the removal of a worktree fail.
 var removeWorktreeErrHook = testhooks.NewErrHook()
 
+// removeRunDirErrHook lets a test make the removal of the run directory fail.
+var removeRunDirErrHook = testhooks.NewErrHook()
+
 // runTarget builds one target with the run function of its kind.
-func runTarget(ctx context.Context, o Options, t Target) error {
+func runTarget(ctx context.Context, o Options, rd *runDir, t Target) error {
 	k, ok := kinds[t.Kind]
 	if !ok {
 		return merrors.Errorf("target %s has unknown kind %q", t.Name, t.Kind)
 	}
-	return k.run(ctx, o, t)
+	return k.run(ctx, o, rd, t)
 }
 
 // runExec runs an exec target: it copies the declared inputs into a fresh
 // worktree, runs the command there with the shell and the environment of the
 // options, copies the declared outputs to tj-out/<target>/ in the project and
 // removes the worktree. The command sees only its inputs.
-func runExec(ctx context.Context, o Options, t Target) error {
+func runExec(ctx context.Context, o Options, rd *runDir, t Target) error {
 	spec := t.Spec.(*execSpec)
-	worktree, remove, err := newWorktree(o.TempDir)
+	worktree, remove, err := rd.newWorktree(t.Name)
 	if err != nil {
 		return merrors.Wrap(err, merrors.WithMessagef("target %s: cannot make its worktree", t.Name))
 	}

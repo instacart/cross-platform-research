@@ -116,7 +116,7 @@ func probeText(v any) string {
 type kind struct {
 	newSpec func() Spec
 	check   func(Target) error
-	run     func(context.Context, Options, Target) error
+	run     func(context.Context, Options, *runDir, Target) error
 }
 
 // kinds are the built-in kinds of target, by name.
