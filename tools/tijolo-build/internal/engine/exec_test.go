@@ -19,6 +19,16 @@ import (
 	. "github.com/instacart/go-testsetup/testsetup"
 )
 
+// inRunDir runs an exec target in a run directory of its own, removed afterwards.
+func inRunDir(ctx context.Context, o Options, t Target) error {
+	rd, err := newRunDir(o.TempDir, false)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = rd.close() }()
+	return runExec(ctx, o, rd, t)
+}
+
 func TestExec(t *testing.T) {
 	dir := Let(t, func(t *testing.T) string { return t.TempDir() })
 	tempDir := Let(t, func(t *testing.T) string { return t.TempDir() })
@@ -30,7 +40,7 @@ func TestExec(t *testing.T) {
 		env = []string{"PATH=/usr/bin:/bin"}
 	})
 	runSpec := func(spec *execSpec) error {
-		return runExec(context.Background(), Options{Dir: dir(), TempDir: tempDir(), Env: env, Stdout: &stdout, Stderr: &stderr},
+		return inRunDir(context.Background(), Options{Dir: dir(), TempDir: tempDir(), Env: env, Stdout: &stdout, Stderr: &stderr},
 			Target{Name: "t", Kind: "exec", Spec: spec})
 	}
 	runExecTarget := func(command string) error { return runSpec(&execSpec{Command: command}) }
@@ -48,13 +58,31 @@ func TestExec(t *testing.T) {
 		return string(data)
 	}
 
-	t.Run("the command prints to the engine's streams", func(t *testing.T) {
+	t.Run("the command prints to the engine's streams, each line with the name of the target", func(t *testing.T) {
 		RunSetup(t)
 
-		require.NoError(t, runExecTarget("echo out; echo err >&2"))
+		require.NoError(t, runExecTarget("echo out; echo err >&2; printf 'no newline'"))
 
-		assert.Equal(t, "out\n", stdout.String())
-		assert.Equal(t, "err\n", stderr.String())
+		assert.Equal(t, "t | out\nt | no newline\n", stdout.String())
+		assert.Equal(t, "t | err\n", stderr.String())
+	})
+
+	t.Run("a log that cannot be written fails the target with the cause, after the command finished", func(t *testing.T) {
+		RunSetup(t)
+		o := Options{Dir: dir(), TempDir: tempDir(), Env: env, Stdout: failingWriter{}, Stderr: &stderr}
+		// more than a pipe holds: the command would die of a broken pipe if the engine stopped reading
+		target := Target{Name: "t", Kind: "exec", Spec: &execSpec{Command: "yes | head -c 300000; echo finished >&2"}}
+		err := inRunDir(context.Background(), o, target)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "disk full")
+		assert.NotContains(t, err.Error(), "broken pipe")
+		assert.Equal(t, "t | finished\n", stderr.String())
+
+		// the last line has no newline, so it is the flush that fails
+		target.Spec = &execSpec{Command: "printf partial"}
+		err = inRunDir(context.Background(), o, target)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "disk full")
 	})
 
 	t.Run("the command runs in a worktree that holds only its inputs", func(t *testing.T) {
@@ -175,7 +203,7 @@ func TestExec(t *testing.T) {
 		require.NoError(t, runExecTarget("true"))
 		require.Error(t, runExecTarget("exit 1"))
 
-		entries, err := os.ReadDir(tempDir())
+		entries, err := os.ReadDir(userDirOf(t, tempDir()))
 		require.NoError(t, err)
 		assert.Empty(t, entries)
 	})
@@ -188,7 +216,7 @@ func TestExec(t *testing.T) {
 
 		require.NoError(t, runExecTarget("mkdir -p ro/deep && touch ro/deep/f && chmod 500 ro/deep ro"))
 
-		entries, err := os.ReadDir(tempDir())
+		entries, err := os.ReadDir(userDirOf(t, tempDir()))
 		require.NoError(t, err)
 		assert.Empty(t, entries)
 		assert.Empty(t, stderr.String(), "nothing to report: the removal worked")
@@ -209,7 +237,7 @@ func TestExec(t *testing.T) {
 	t.Run("an unknown kind is an error", func(t *testing.T) {
 		RunSetup(t)
 
-		err := runTarget(context.Background(), Options{Dir: dir(), TempDir: tempDir()}, Target{Name: "t", Kind: "bogus"})
+		err := runTarget(context.Background(), Options{Dir: dir(), TempDir: tempDir()}, nil, Target{Name: "t", Kind: "bogus"})
 
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), `target t has unknown kind "bogus"`)
@@ -220,7 +248,7 @@ func TestExec(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		cancel() // already cancelled: the command is never started
 
-		err := runExec(ctx, Options{Dir: dir(), TempDir: tempDir(), Env: env, Stdout: &stdout, Stderr: &stderr},
+		err := inRunDir(ctx, Options{Dir: dir(), TempDir: tempDir(), Env: env, Stdout: &stdout, Stderr: &stderr},
 			Target{Name: "t", Kind: "exec", Spec: &execSpec{Command: "true"}})
 
 		require.Error(t, err)
@@ -246,13 +274,17 @@ func TestExec(t *testing.T) {
 
 	t.Run("the temporary directory of an action is private to the user", func(t *testing.T) {
 		RunSetup(t)
-		worktree, remove, err := newWorktree(tempDir())
+		rd, err := newRunDir(tempDir(), false)
 		require.NoError(t, err)
-		defer func() { _ = remove() }()
+		worktree, _, err := rd.newWorktree("t")
+		require.NoError(t, err)
+		defer func() { _ = rd.close() }()
 
-		info, err := os.Stat(filepath.Dir(worktree))
-		require.NoError(t, err)
-		assert.Equal(t, os.FileMode(0o700), info.Mode().Perm())
+		for _, path := range []string{rd.path, filepath.Dir(worktree)} {
+			info, err := os.Stat(path)
+			require.NoError(t, err)
+			assert.Equal(t, os.FileMode(0o700), info.Mode().Perm(), path)
+		}
 	})
 
 	t.Run("a failure while collecting the outputs leaves the earlier outputs as they were", func(t *testing.T) {
@@ -294,10 +326,21 @@ func TestExec(t *testing.T) {
 		assert.NoFileExists(t, filepath.Join(dir(), "tj-out", "t", "out"))
 	})
 
+	t.Run("a worktree that cannot be made fails the target and names it", func(t *testing.T) {
+		RunSetup(t)
+		mkActionDirErrHook.WithError(errors.New("no space")).SetupInTest(t)
+
+		err := runExecTarget("true")
+
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "target t: cannot make its worktree")
+		assert.Contains(t, err.Error(), "no space")
+	})
+
 	t.Run("a missing temporary directory is an error", func(t *testing.T) {
 		RunSetup(t)
 
-		err := runExec(context.Background(), Options{Dir: dir(), Env: env, Stdout: &stdout, Stderr: &stderr},
+		err := inRunDir(context.Background(), Options{Dir: dir(), Env: env, Stdout: &stdout, Stderr: &stderr},
 			Target{Name: "t", Kind: "exec", Spec: &execSpec{Command: "true"}})
 
 		require.Error(t, err)
@@ -331,7 +374,7 @@ func TestExec(t *testing.T) {
 		defer cancel()
 		start := time.Now()
 
-		err := runExec(ctx, Options{Dir: dir(), TempDir: tempDir(), Env: env, Stdout: &stdout, Stderr: &stderr},
+		err := inRunDir(ctx, Options{Dir: dir(), TempDir: tempDir(), Env: env, Stdout: &stdout, Stderr: &stderr},
 			Target{Name: "t", Kind: "exec", Spec: &execSpec{Command: "sleep 30; echo late"}})
 
 		require.Error(t, err)

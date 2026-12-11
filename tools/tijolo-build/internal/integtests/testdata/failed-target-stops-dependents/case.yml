@@ -1,0 +1,4 @@
+# gen fails, so user does not run (it would leave tj-out/user, which no case lists)
+exit_code: 1
+stderr:
+  contains: ["oops", "target gen failed: exit status 4"]

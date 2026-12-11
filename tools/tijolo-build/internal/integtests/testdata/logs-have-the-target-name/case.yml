@@ -1,0 +1,6 @@
+# every line of a target's output, on stdout and on stderr, starts with its name;
+# an empty line keeps the prefix and a last line without a newline gets one
+stdout:
+  equals: "noisy | to stdout\nnoisy | \nnoisy | last line, no newline\n"
+stderr:
+  equals: "noisy | to stderr\n"

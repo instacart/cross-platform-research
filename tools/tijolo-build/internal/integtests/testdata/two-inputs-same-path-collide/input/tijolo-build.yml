@@ -1,0 +1,13 @@
+targets:
+  - name: one
+    kind: exec
+    command: echo 1 > x.txt
+    outputs: [x.txt]
+  - name: two
+    kind: exec
+    command: echo 2 > x.txt
+    outputs: [x.txt]
+  - name: both
+    kind: exec
+    inputs: [":one", ":two"]
+    command: cat x.txt

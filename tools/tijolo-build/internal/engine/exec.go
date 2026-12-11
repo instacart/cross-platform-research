@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os/exec"
+	"sync"
 	"time"
 
 	"github.com/instacart/go-merrors/merrors"
@@ -18,22 +19,25 @@ var waitDelayHook = testhooks.NewValueHook[time.Duration]()
 // removeWorktreeErrHook lets a test make the removal of a worktree fail.
 var removeWorktreeErrHook = testhooks.NewErrHook()
 
+// removeRunDirErrHook lets a test make the removal of the run directory fail.
+var removeRunDirErrHook = testhooks.NewErrHook()
+
 // runTarget builds one target with the run function of its kind.
-func runTarget(ctx context.Context, o Options, t Target) error {
+func runTarget(ctx context.Context, o Options, rd *runDir, t Target) error {
 	k, ok := kinds[t.Kind]
 	if !ok {
 		return merrors.Errorf("target %s has unknown kind %q", t.Name, t.Kind)
 	}
-	return k.run(ctx, o, t)
+	return k.run(ctx, o, rd, t)
 }
 
 // runExec runs an exec target: it copies the declared inputs into a fresh
 // worktree, runs the command there with the shell and the environment of the
 // options, copies the declared outputs to tj-out/<target>/ in the project and
 // removes the worktree. The command sees only its inputs.
-func runExec(ctx context.Context, o Options, t Target) error {
+func runExec(ctx context.Context, o Options, rd *runDir, t Target) error {
 	spec := t.Spec.(*execSpec)
-	worktree, remove, err := newWorktree(o.TempDir)
+	worktree, remove, err := rd.newWorktree(t.Name)
 	if err != nil {
 		return merrors.Wrap(err, merrors.WithMessagef("target %s: cannot make its worktree", t.Name))
 	}
@@ -55,9 +59,17 @@ func runExec(ctx context.Context, o Options, t Target) error {
 	// When ctx is cancelled only the shell is killed; a command it started may keep the
 	// output streams open, so do not wait for them for long.
 	cmd.WaitDelay = waitDelayHook.Apply(5 * time.Second)
-	cmd.Stdout = o.Stdout
-	cmd.Stderr = o.Stderr
+	// The output of the command goes to the output of tj line by line, each
+	// line starting with the name of the target.
+	var logMu sync.Mutex
+	stdout := newLinePrefixer(o.Stdout, t.Name+" | ", &logMu)
+	stderr := newLinePrefixer(o.Stderr, t.Name+" | ", &logMu)
+	cmd.Stdout = stdout
+	cmd.Stderr = stderr
 	err = cmd.Run()
+	if flushErr := errors.Join(stdout.Flush(), stderr.Flush()); err == nil && flushErr != nil {
+		err = flushErr
+	}
 	var exitErr *exec.ExitError
 	switch {
 	case err == nil:

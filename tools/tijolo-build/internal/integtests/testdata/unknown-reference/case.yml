@@ -1,0 +1,3 @@
+exit_code: 1
+stderr:
+  contains: ['target a: input ":nope" refers to a target that does not exist']

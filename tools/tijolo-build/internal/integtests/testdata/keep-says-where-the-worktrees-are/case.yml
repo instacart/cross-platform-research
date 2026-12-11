@@ -1,0 +1,7 @@
+# --keep leaves the worktrees of the actions in a directory of the run and prints
+# where it is and how to remove it (the case cannot look there: it is outside the project)
+args: [build, --keep]
+outputs_matching:
+  - tj-out/one/out.txt
+stderr:
+  contains: ["tj: the worktrees of the actions were kept in ", "tj: to remove them: rm -rf "]

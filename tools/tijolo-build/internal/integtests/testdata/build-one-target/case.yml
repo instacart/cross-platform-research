@@ -1,0 +1,5 @@
+# tj build :app builds app and lib, which it uses, and leaves other alone
+args: [build, ":app"]
+outputs_matching:
+  - tj-out/lib/lib.txt
+  - tj-out/app/app.txt

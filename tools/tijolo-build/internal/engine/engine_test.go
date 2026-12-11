@@ -5,8 +5,10 @@ package engine
 import (
 	"bytes"
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
+	"strconv"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -17,15 +19,19 @@ import (
 
 func TestRun(t *testing.T) {
 	dir := Let(t, func(t *testing.T) string { return t.TempDir() })
+	tempDir := Let(t, func(t *testing.T) string { return t.TempDir() })
 	var stdout, stderr bytes.Buffer
-	var env []string
+	var env, args []string
 	AddSetup(t, func(t *testing.T) {
 		stdout.Reset()
 		stderr.Reset()
 		env = []string{"PATH=/usr/bin:/bin"}
+		args = nil
 	})
+	// userRuns is where the runs are made: <temp>/tj-<uid>.
+	userRuns := func() string { return filepath.Join(tempDir(), "tj-"+strconv.Itoa(os.Getuid())) }
 	run := func() Result {
-		return Run(context.Background(), Options{Dir: dir(), TempDir: t.TempDir(), Env: env, Stdout: &stdout, Stderr: &stderr})
+		return Run(context.Background(), Options{Dir: dir(), Args: args, TempDir: tempDir(), Env: env, Stdout: &stdout, Stderr: &stderr})
 	}
 	write := func(t *testing.T, name, content string) {
 		t.Helper()
@@ -46,7 +52,160 @@ func TestRun(t *testing.T) {
 `)
 
 		require.Equal(t, 0, run().ExitCode, "stderr: %q", stderr.String())
-		assert.Equal(t, "zebra\napple\n", stdout.String())
+		assert.Equal(t, "zebra | zebra\napple | apple\n", stdout.String())
+	})
+
+	t.Run("a target runs after the targets whose outputs it uses, and gets them", func(t *testing.T) {
+		RunSetup(t)
+		write(t, "words.txt", "hello\n")
+		write(t, "tijolo-build.yml", `targets:
+  - {name: count, kind: exec, inputs: [":upper"], command: "wc -c < upper.txt > count.txt", outputs: [count.txt]}
+  - {name: upper, kind: exec, inputs: [words.txt], command: "tr a-z A-Z < words.txt > upper.txt", outputs: [upper.txt]}
+`)
+
+		require.Equal(t, 0, run().ExitCode, "stderr: %q", stderr.String())
+		assert.Equal(t, "HELLO\n", read(t, "tj-out/upper/upper.txt"))
+		assert.Equal(t, "6\n", read(t, "tj-out/count/count.txt"))
+	})
+
+	t.Run("a failing target stops the run, so the targets that use it do not run", func(t *testing.T) {
+		RunSetup(t)
+		write(t, "tijolo-build.yml", `targets:
+  - {name: gen, kind: exec, command: "exit 2", outputs: [o]}
+  - {name: user, kind: exec, inputs: [":gen"], command: "echo ran > ran", outputs: [ran]}
+`)
+
+		assert.Equal(t, 1, run().ExitCode)
+		assert.Contains(t, stderr.String(), "target gen failed: exit status 2")
+		assert.NoDirExists(t, filepath.Join(dir(), "tj-out", "user"))
+	})
+
+	t.Run("target names on the command line select targets and what they use", func(t *testing.T) {
+		RunSetup(t)
+		write(t, "tijolo-build.yml", `targets:
+  - {name: one, kind: exec, command: "echo one >&2; echo 1 > o", outputs: [o]}
+  - {name: two, kind: exec, inputs: [":one"], command: "echo two >&2; echo 2 > o2", outputs: [o2]}
+  - {name: other, kind: exec, command: "echo other >&2; echo x > o3", outputs: [o3]}
+`)
+		args = []string{"build", ":two"}
+
+		require.Equal(t, 0, run().ExitCode, "stderr: %q", stderr.String())
+		assert.Equal(t, "one | one\ntwo | two\n", stderr.String())
+		assert.NoDirExists(t, filepath.Join(dir(), "tj-out", "other"))
+	})
+
+	t.Run("list prints the targets in the order they run in and runs nothing", func(t *testing.T) {
+		RunSetup(t)
+		write(t, "tijolo-build.yml", `targets:
+  - {name: app, kind: exec, inputs: [":lib"], command: "exit 1", outputs: [app]}
+  - {name: lib, kind: exec, command: "exit 1", outputs: [lib]}
+`)
+		args = []string{"list"}
+
+		require.Equal(t, 0, run().ExitCode, "stderr: %q", stderr.String())
+		assert.Equal(t, ":lib  exec  outputs lib\n:app  exec  uses :lib  outputs app\n", stdout.String())
+		assert.NoDirExists(t, filepath.Join(dir(), "tj-out"))
+	})
+
+	t.Run("the run directory is removed when the run ends", func(t *testing.T) {
+		RunSetup(t)
+		write(t, "tijolo-build.yml", "targets:\n  - {name: one, kind: exec, command: 'true'}\n")
+
+		require.Equal(t, 0, run().ExitCode, "stderr: %q", stderr.String())
+
+		entries, err := os.ReadDir(userRuns())
+		require.NoError(t, err)
+		assert.Empty(t, entries, "the directory of the user stays, the run is gone")
+		assert.NotContains(t, stderr.String(), "kept")
+	})
+
+	t.Run("a run directory that cannot be removed is reported and the run still succeeds", func(t *testing.T) {
+		RunSetup(t)
+		write(t, "tijolo-build.yml", "targets:\n  - {name: one, kind: exec, command: 'true'}\n")
+		removeRunDirErrHook.WithError(errors.New("busy")).SetupInTest(t)
+
+		require.Equal(t, 0, run().ExitCode)
+
+		assert.Contains(t, stderr.String(), "tj: cannot remove ")
+		assert.Contains(t, stderr.String(), "busy")
+	})
+
+	t.Run("a temporary directory that cannot be used fails the build before any target runs", func(t *testing.T) {
+		RunSetup(t)
+		write(t, "tijolo-build.yml", "targets:\n  - {name: one, kind: exec, command: 'echo ran'}\n")
+		require.NoError(t, os.Remove(tempDir()))
+
+		assert.Equal(t, 1, run().ExitCode)
+
+		assert.NotContains(t, stdout.String(), "ran")
+		assert.Contains(t, stderr.String(), "tj: ")
+	})
+
+	t.Run("--keep leaves one directory with a worktree for each action and says how to remove it", func(t *testing.T) {
+		RunSetup(t)
+		write(t, "in.txt", "hello\n")
+		write(t, "tijolo-build.yml", `targets:
+  - {name: one, kind: exec, inputs: [in.txt], command: "echo done > made", outputs: [made]}
+  - {name: two, kind: exec, inputs: [":one"], command: "cat made"}
+`)
+		args = []string{"build", "--keep"}
+
+		require.Equal(t, 0, run().ExitCode, "stderr: %q", stderr.String())
+
+		entries, err := os.ReadDir(userRuns())
+		require.NoError(t, err)
+		require.Len(t, entries, 1)
+		runPath := filepath.Join(userRuns(), entries[0].Name())
+		for _, name := range []string{"1/worktree/in.txt", "1/worktree/made", "2/worktree/made", "1/worktree.json", "2/worktree.json", runDirMarker} {
+			assert.FileExists(t, filepath.Join(runPath, filepath.FromSlash(name)))
+		}
+		assert.Contains(t, stderr.String(), "tj: the worktrees of the actions were kept in "+runPath+"\n")
+		assert.Contains(t, stderr.String(), "tj: to remove them: rm -rf "+shellQuote(runPath)+"\n")
+	})
+
+	t.Run("the printed command is quoted for a shell", func(t *testing.T) {
+		RunSetup(t)
+		assert.Equal(t, `'/tmp/tj-1/12'`, shellQuote("/tmp/tj-1/12"))
+		assert.Equal(t, `'/tmp/it'\''s $HOME `+"`x`"+` é'`, shellQuote("/tmp/it's $HOME `x` é"))
+	})
+
+	t.Run("--keep also says where the worktrees are when a target fails", func(t *testing.T) {
+		RunSetup(t)
+		write(t, "tijolo-build.yml", "targets:\n  - {name: boom, kind: exec, command: 'exit 3'}\n")
+		args = []string{"build", "--keep"}
+
+		assert.Equal(t, 1, run().ExitCode)
+
+		assert.Contains(t, stderr.String(), "tj: target boom failed")
+		assert.Contains(t, stderr.String(), "were kept in ")
+		entries, err := os.ReadDir(userRuns())
+		require.NoError(t, err)
+		require.Len(t, entries, 1)
+		assert.DirExists(t, filepath.Join(userRuns(), entries[0].Name(), "1", "worktree"))
+	})
+
+	t.Run("an unknown target and a mistake on the command line are exit code 2, with the usage", func(t *testing.T) {
+		RunSetup(t)
+		write(t, "tijolo-build.yml", "targets:\n  - {name: one, kind: exec, command: 'true'}\n")
+
+		args = []string{"build", ":nope"}
+		assert.Equal(t, 2, run().ExitCode)
+		assert.Contains(t, stderr.String(), `tj: no target ":nope"`)
+		assert.Contains(t, stderr.String(), "usage: tj")
+
+		stderr.Reset()
+		args = []string{"frobnicate"}
+		assert.Equal(t, 2, run().ExitCode)
+		assert.Contains(t, stderr.String(), `unknown command "frobnicate"`)
+	})
+
+	t.Run("help prints the usage on stdout and needs no configuration", func(t *testing.T) {
+		RunSetup(t)
+		args = []string{"help"}
+
+		assert.Equal(t, 0, run().ExitCode)
+		assert.Equal(t, usage, stdout.String())
+		assert.Empty(t, stderr.String())
 	})
 
 	t.Run("a failing command stops the run and names its target", func(t *testing.T) {

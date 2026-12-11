@@ -1,0 +1,5 @@
+targets:
+  - name: a
+    kind: exec
+    inputs: [":nope"]
+    command: true

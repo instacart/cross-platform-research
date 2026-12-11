@@ -1,0 +1,20 @@
+targets:
+  - name: join
+    kind: exec
+    inputs: [":left", ":right"]
+    command: cat left.txt right.txt > joined.txt
+    outputs: [joined.txt]
+  - name: left
+    kind: exec
+    inputs: [":base"]
+    command: sed s/^/left:/ base.txt > left.txt
+    outputs: [left.txt]
+  - name: right
+    kind: exec
+    inputs: [":base"]
+    command: sed s/^/right:/ base.txt > right.txt
+    outputs: [right.txt]
+  - name: base
+    kind: exec
+    command: echo x > base.txt
+    outputs: [base.txt]

@@ -1,0 +1,7 @@
+# tj list shows the targets in the order they run in, and runs nothing
+args: [list]
+stdout:
+  equals: |
+    :lib  exec  outputs lib.a, lib.h
+    :app  exec  uses :lib  outputs app
+    :check  exec

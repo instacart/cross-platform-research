@@ -1,0 +1,5 @@
+targets:
+  - name: t
+    kind: exec
+    command: mkdir dist && echo x > dist/all.txt
+    outputs: [dist, dist/all.txt]

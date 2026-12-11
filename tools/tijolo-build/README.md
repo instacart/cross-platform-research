@@ -74,8 +74,33 @@ the project directory is not changed except for `tj-out`, which ignores itself: 
 shows the outputs. A declared input that does not
 exist, or a declared output that the command did not create, is an error. Paths are
 relative to the project (inputs) or to the directory the command runs in (outputs), use
-forward slashes and cannot leave them. Symlinks are not supported yet, and the outputs of a
-target cannot be used as inputs yet (`inputs` cannot be under `tj-out`).
+forward slashes and cannot leave them. Within **one target**, a path inside another path
+listed in the same field (`src` and `src/x.txt` in `inputs`, `dist` and `dist/all.txt` in
+`outputs`) is an error, and a copy never overwrites a file. Different targets cannot collide
+on their outputs: each has its own worktree and its own `tj-out/<target>/`. Symlinks are not
+supported yet, and the outputs of a target are used through `:name`, not through a path
+(`inputs` cannot be under `tj-out`).
+
+A target can use the outputs of another one: an input written `:name` is all the outputs of
+the target `name`, and they appear in the worktree at their own relative paths. `tj` runs the
+targets in the order of the file, each one preceded by the targets it uses (taken in the order
+its inputs list them), so the order depends only on the file. A reference to a target that does
+not exist or declares no outputs, a dependency cycle, and two inputs that provide the same path
+are errors:
+
+```yaml
+targets:
+  - name: count
+    kind: exec
+    inputs: [":upper"]            # upper.txt, made by the target upper
+    command: wc -c < upper.txt > count.txt
+    outputs: [count.txt]
+  - name: upper                   # runs first, although it is listed second
+    kind: exec
+    inputs: [words.txt]
+    command: tr a-z A-Z < words.txt > upper.txt
+    outputs: [upper.txt]
+```
 
 The file is checked strictly, and a mistake is reported where it is: syntax errors and unknown fields with their line, the other checks with the name of the target (or its position in the list):
 
@@ -92,4 +117,35 @@ targets:
   - {<<: *base, name: b}
 ```
 
-`tj` ignores its command line arguments for now.
+The output of a command is shown as it is written, each line starting with the name of the
+target (`app | compiling...`), on the same stream (standard output or standard error) the command
+wrote it to. A last line without a newline gets one, and a line longer than 64 KiB is
+shown in pieces.
+
+## Command line
+
+```
+tj build [--keep] [:target ...]    build the targets, with the targets they use (all of them by default)
+tj list                            list the targets, in the order they run in
+tj help                            print the usage
+```
+
+`tj` with no arguments is the same as `tj build`.
+
+`tj build :app` runs `app` and, before it, the targets whose outputs it uses, in the same order
+as a full build; the other targets do not run. A target is written `:name`, so that it reads the
+same as a reference in `inputs`. A mistake on the command line (an unknown target or command, a
+name without the colon, an option) prints the usage and exits with code 2; a build that fails
+exits with 1.
+
+Each action runs in a directory of its own, and the whole run is in one directory:
+`<temp>/tj-<uid>/<random>/<n>/worktree`, with the actions numbered 1, 2, 3 in the order they run and a
+`<n>/worktree.json` that says which target each one is for. The `tj-<uid>` directory holds the runs of one
+user, so they can be listed without looking through the temporary directory, and it must be
+private to that user (`tj` refuses a directory of that name that is a link, belongs to someone
+else or is open to others). The run directory is removed when the run ends. `tj build --keep`
+leaves it, for looking at what a command saw and left, and prints where it is and the command
+that removes it (`rm -rf '<temp>/tj-<uid>/<random>'`).
+
+`tj list` prints a line for each target, in the order a full build runs them: `:name`, its kind,
+the targets it uses and the paths it produces. It reads the file and runs nothing.
