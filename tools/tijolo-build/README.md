@@ -139,13 +139,19 @@ name without the colon, an option) prints the usage and exits with code 2; a bui
 exits with 1.
 
 Each action runs in a directory of its own, and the whole run is in one directory:
-`<temp>/tj-<uid>/<random>/<n>/worktree`, with the actions numbered 1, 2, 3 in the order they run and a
-`<n>/worktree.json` that says which target each one is for. The `tj-<uid>` directory holds the runs of one
-user, so they can be listed without looking through the temporary directory, and it must be
-private to that user (`tj` refuses a directory of that name that is a link, belongs to someone
-else or is open to others). The run directory is removed when the run ends. `tj build --keep`
-leaves it, for looking at what a command saw and left, and prints where it is and the command
-that removes it (`rm -rf '<temp>/tj-<uid>/<random>'`).
+`<temp>/tj-<uid>/runs/<random>/<n>/worktree`, with the actions numbered 1, 2, 3 in the order they
+run and a `<n>/worktree.json` that says which target each one is for. The `tj-<uid>` directory holds
+the runs of one user (in its `runs` directory, which holds nothing else), so they can be listed
+without looking through the temporary directory, and it must be private to that user (`tj` refuses a
+directory of that name that is a link, belongs to someone else or is open to others). The run
+directory is removed when the run ends. `tj build --keep` leaves it, for looking at what a command
+saw and left, and prints where it is and the command that removes it (`rm -rf
+'<temp>/tj-<uid>/runs/<random>' '<temp>/tj-<uid>/runs/<random>.json'`).
+
+Every run has a marker next to its directory, `<temp>/tj-<uid>/runs/<random>.json` (`format`, the
+process id, whether the run was kept and when it started), made before the directory and removed
+after it, so a run is always found by its marker, even when removing the directory stopped half way.
+Everything in `runs` is `tj`'s. Nothing removes a run that was not removed (a killed `tj`) yet.
 
 `tj list` prints a line for each target, in the order a full build runs them: `:name`, its kind,
 the targets it uses and the paths it produces. It reads the file and runs nothing.

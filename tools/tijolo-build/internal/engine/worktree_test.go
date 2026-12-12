@@ -3,13 +3,16 @@
 package engine
 
 import (
+	"encoding/json"
 	"errors"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -24,10 +27,16 @@ type errInjector interface {
 	WithError(fakeErr error) testhooks.WithSetup
 }
 
-// userDirOf is the directory of the current user's runs under tempDir.
+// userDirOf is the directory of the current user under tempDir.
 func userDirOf(t *testing.T, tempDir string) string {
 	t.Helper()
 	return filepath.Join(tempDir, "tj-"+strconv.Itoa(os.Getuid()))
+}
+
+// runsDirOf is the directory that holds the runs of the current user.
+func runsDirOf(t *testing.T, tempDir string) string {
+	t.Helper()
+	return filepath.Join(userDirOf(t, tempDir), runsDirName)
 }
 
 func TestWorktree(t *testing.T) {
@@ -66,13 +75,56 @@ func TestWorktree(t *testing.T) {
 
 			require.NoError(t, err)
 			userDir := filepath.Join(tempDir(), "tj-"+strconv.Itoa(os.Getuid()))
-			assert.Equal(t, userDir, filepath.Dir(rd.path), "<temp>/tj-<uid>/<random>")
+			assert.Equal(t, filepath.Join(userDir, "runs"), filepath.Dir(rd.path), "<temp>/tj-<uid>/runs/<random>")
 			info, err := os.Stat(userDir)
 			require.NoError(t, err)
 			assert.Equal(t, os.FileMode(0o700), info.Mode().Perm())
-			marker, err := os.ReadFile(filepath.Join(rd.path, runDirMarker))
+			assert.Equal(t, rd.path+".json", rd.marker, "the marker is next to the directory, <random>.json")
+			data, err := os.ReadFile(rd.marker)
 			require.NoError(t, err)
-			assert.Equal(t, strconv.Itoa(os.Getpid())+"\n", string(marker))
+			var marker runMarker
+			require.NoError(t, json.Unmarshal(data, &marker))
+			assert.Equal(t, runMarker{Format: markerFormat, PID: os.Getpid(), Started: marker.Started}, marker)
+			assert.WithinDuration(t, time.Now(), marker.Started, 10*time.Second, "it records when the run started")
+		})
+
+		t.Run("the start time recorded in the marker can be chosen", func(t *testing.T) {
+			RunSetup(t)
+			then := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+			nowHook.WithValue(then).SetupInTest(t)
+
+			rd, err := newRunDir(tempDir(), true)
+
+			require.NoError(t, err)
+			data, err := os.ReadFile(rd.marker)
+			require.NoError(t, err)
+			var marker runMarker
+			require.NoError(t, json.Unmarshal(data, &marker))
+			assert.True(t, marker.Keep)
+			assert.True(t, marker.Started.Equal(then))
+		})
+
+		t.Run("a failure to make the runs directory is an error", func(t *testing.T) {
+			RunSetup(t)
+			mkRunsDirErrHook.WithError(errors.New("no space")).SetupInTest(t)
+
+			_, err := newRunDir(tempDir(), false)
+
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "no space")
+		})
+
+		t.Run("a failure to create the marker is an error and no directory is made", func(t *testing.T) {
+			RunSetup(t)
+			markerCreateErrHook.WithError(errors.New("no space")).SetupInTest(t)
+
+			_, err := newRunDir(tempDir(), false)
+
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "no space")
+			entries, readErr := os.ReadDir(runsDirOf(t, tempDir()))
+			require.NoError(t, readErr)
+			assert.Empty(t, entries, "no marker and no directory are left")
 		})
 
 		t.Run("a temporary directory that is not given or does not exist is an error", func(t *testing.T) {
@@ -94,7 +146,7 @@ func TestWorktree(t *testing.T) {
 
 			require.Error(t, err)
 			assert.Contains(t, err.Error(), "no space")
-			entries, readErr := os.ReadDir(userDirOf(t, tempDir()))
+			entries, readErr := os.ReadDir(runsDirOf(t, tempDir()))
 			require.NoError(t, readErr)
 			assert.Empty(t, entries)
 		})
@@ -167,7 +219,7 @@ func TestWorktree(t *testing.T) {
 			assert.Contains(t, err.Error(), "gone")
 		})
 
-		t.Run("a failure to make the directory of the run is an error", func(t *testing.T) {
+		t.Run("a failure to make the directory of the run is an error and removes the marker that was made first", func(t *testing.T) {
 			RunSetup(t)
 			mkRunDirErrHook.WithError(errors.New("no space")).SetupInTest(t)
 
@@ -175,6 +227,12 @@ func TestWorktree(t *testing.T) {
 
 			require.Error(t, err)
 			assert.Contains(t, err.Error(), "no space")
+			entries, readErr := os.ReadDir(runsDirOf(t, tempDir()))
+			require.NoError(t, readErr)
+			for _, e := range entries {
+				// (the hook replaces the error after the directory was really made, which a real failure does not do)
+				assert.False(t, strings.HasSuffix(e.Name(), markerSuffix), "the marker that was made first is removed: %s", e.Name())
+			}
 		})
 	})
 
@@ -227,7 +285,33 @@ func TestWorktree(t *testing.T) {
 			require.NoError(t, rd.close())
 
 			assert.DirExists(t, worktree)
-			assert.FileExists(t, filepath.Join(rd.path, runDirMarker))
+			assert.FileExists(t, rd.marker)
+		})
+
+		t.Run("close removes the marker after the directory, and keeps it when the directory cannot be removed", func(t *testing.T) {
+			RunSetup(t)
+			rd, err := newRunDir(tempDir(), false)
+			require.NoError(t, err)
+			closeDirErrHook.WithError(errors.New("busy")).SetupInTest(t)
+
+			err = rd.close()
+
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "busy")
+			assert.FileExists(t, rd.marker, "the marker outlives the directory, so a cleanup can find the run again")
+		})
+
+		t.Run("a failure to remove the marker names the marker, not the directory that is gone", func(t *testing.T) {
+			RunSetup(t)
+			rd, err := newRunDir(tempDir(), false)
+			require.NoError(t, err)
+			closeMarkerErrHook.WithError(errors.New("busy")).SetupInTest(t)
+
+			err = rd.close()
+
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "cannot remove the marker "+rd.marker)
+			assert.NoDirExists(t, rd.path, "the directory is gone, the marker is what is left")
 		})
 
 		t.Run("a failure to make the directory of the action is an error", func(t *testing.T) {

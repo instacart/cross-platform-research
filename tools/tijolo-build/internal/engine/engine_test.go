@@ -5,10 +5,12 @@ package engine
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -28,8 +30,24 @@ func TestRun(t *testing.T) {
 		env = []string{"PATH=/usr/bin:/bin"}
 		args = nil
 	})
-	// userRuns is where the runs are made: <temp>/tj-<uid>.
-	userRuns := func() string { return filepath.Join(tempDir(), "tj-"+strconv.Itoa(os.Getuid())) }
+	// userRuns is where the runs are made: <temp>/tj-<uid>/runs.
+	userRuns := func() string { return filepath.Join(tempDir(), "tj-"+strconv.Itoa(os.Getuid()), "runs") }
+	// onlyRun is the one run in the user directory: its directory and its marker.
+	onlyRun := func(t *testing.T) (dir, marker string) {
+		t.Helper()
+		entries, err := os.ReadDir(userRuns())
+		require.NoError(t, err)
+		require.Len(t, entries, 2, "a directory and its marker")
+		for _, e := range entries {
+			if e.IsDir() {
+				dir = filepath.Join(userRuns(), e.Name())
+			} else {
+				marker = filepath.Join(userRuns(), e.Name())
+			}
+		}
+		require.Equal(t, dir+markerSuffix, marker)
+		return dir, marker
+	}
 	run := func() Result {
 		return Run(context.Background(), Options{Dir: dir(), Args: args, TempDir: tempDir(), Env: env, Stdout: &stdout, Stderr: &stderr})
 	}
@@ -122,12 +140,15 @@ func TestRun(t *testing.T) {
 	t.Run("a run directory that cannot be removed is reported and the run still succeeds", func(t *testing.T) {
 		RunSetup(t)
 		write(t, "tijolo-build.yml", "targets:\n  - {name: one, kind: exec, command: 'true'}\n")
-		removeRunDirErrHook.WithError(errors.New("busy")).SetupInTest(t)
+		closeDirErrHook.WithError(errors.New("busy")).SetupInTest(t)
 
 		require.Equal(t, 0, run().ExitCode)
 
-		assert.Contains(t, stderr.String(), "tj: cannot remove ")
-		assert.Contains(t, stderr.String(), "busy")
+		out := stderr.String()
+		require.Contains(t, out, "busy")
+		require.Contains(t, out, "cannot remove the run directory ")
+		assert.Less(t, strings.Index(out, "busy"), strings.Index(out, "cannot remove the run directory "), "the cause comes first, as in every error of tj")
+		assert.NotContains(t, stderr.String(), "tj: cannot remove /", "the message does not start with a path that may be gone")
 	})
 
 	t.Run("a temporary directory that cannot be used fails the build before any target runs", func(t *testing.T) {
@@ -152,21 +173,34 @@ func TestRun(t *testing.T) {
 
 		require.Equal(t, 0, run().ExitCode, "stderr: %q", stderr.String())
 
-		entries, err := os.ReadDir(userRuns())
-		require.NoError(t, err)
-		require.Len(t, entries, 1)
-		runPath := filepath.Join(userRuns(), entries[0].Name())
-		for _, name := range []string{"1/worktree/in.txt", "1/worktree/made", "2/worktree/made", "1/worktree.json", "2/worktree.json", runDirMarker} {
+		runPath, runMarker := onlyRun(t)
+		for _, name := range []string{"1/worktree/in.txt", "1/worktree/made", "2/worktree/made", "1/worktree.json", "2/worktree.json"} {
 			assert.FileExists(t, filepath.Join(runPath, filepath.FromSlash(name)))
 		}
 		assert.Contains(t, stderr.String(), "tj: the worktrees of the actions were kept in "+runPath+"\n")
-		assert.Contains(t, stderr.String(), "tj: to remove them: rm -rf "+shellQuote(runPath)+"\n")
+		assert.FileExists(t, runMarker)
+		assert.Contains(t, stderr.String(), "tj: to remove them: rm -rf "+shellQuote(runPath)+" "+shellQuote(runMarker)+"\n")
 	})
 
 	t.Run("the printed command is quoted for a shell", func(t *testing.T) {
 		RunSetup(t)
 		assert.Equal(t, `'/tmp/tj-1/12'`, shellQuote("/tmp/tj-1/12"))
 		assert.Equal(t, `'/tmp/it'\''s $HOME `+"`x`"+` é'`, shellQuote("/tmp/it's $HOME `x` é"))
+	})
+
+	t.Run("a kept run records that it was kept", func(t *testing.T) {
+		RunSetup(t)
+		write(t, "tijolo-build.yml", "targets:\n  - {name: one, kind: exec, command: 'true'}\n")
+		args = []string{"build", "--keep"}
+		require.Equal(t, 0, run().ExitCode)
+		kept, keptMarker := onlyRun(t)
+		data, err := os.ReadFile(keptMarker)
+		require.NoError(t, err)
+		var marker runMarker
+		require.NoError(t, json.Unmarshal(data, &marker))
+		assert.Equal(t, runMarker{Format: markerFormat, PID: os.Getpid(), Keep: true, Started: marker.Started}, marker)
+
+		assert.DirExists(t, kept)
 	})
 
 	t.Run("--keep also says where the worktrees are when a target fails", func(t *testing.T) {
@@ -178,10 +212,8 @@ func TestRun(t *testing.T) {
 
 		assert.Contains(t, stderr.String(), "tj: target boom failed")
 		assert.Contains(t, stderr.String(), "were kept in ")
-		entries, err := os.ReadDir(userRuns())
-		require.NoError(t, err)
-		require.Len(t, entries, 1)
-		assert.DirExists(t, filepath.Join(userRuns(), entries[0].Name(), "1", "worktree"))
+		dir, _ := onlyRun(t)
+		assert.DirExists(t, filepath.Join(dir, "1", "worktree"))
 	})
 
 	t.Run("an unknown target and a mistake on the command line are exit code 2, with the usage", func(t *testing.T) {

@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/instacart/go-merrors/merrors"
 	"github.com/instacart/go-testhooks/testhooks"
@@ -20,7 +21,11 @@ var (
 	mkActionDirErrHook  = testhooks.NewErrHook()
 	infoErrHook         = testhooks.NewErrHook()
 	markerErrHook       = testhooks.NewErrHook()
+	markerCreateErrHook = testhooks.NewErrHook()
+	closeDirErrHook     = testhooks.NewErrHook()
+	closeMarkerErrHook  = testhooks.NewErrHook()
 	mkUserDirErrHook    = testhooks.NewErrHook()
+	mkRunsDirErrHook    = testhooks.NewErrHook()
 	statUserDirErrHook  = testhooks.NewErrHook()
 	mkRunDirErrHook     = testhooks.NewErrHook()
 	stagingChmodErrHook = testhooks.NewErrHook()
@@ -36,33 +41,45 @@ var (
 // are copied to, one directory per target.
 const outDir = "tj-out"
 
-// runDirMarker is the file that says a directory is the run directory of a
-// tj process, with the id of the process in it.
-const runDirMarker = ".tj-run"
+// runsDirName is the directory, inside the one of the user, that holds the runs
+// and nothing else: <temp>/tj-<uid>/runs/<id>/ and <temp>/tj-<uid>/runs/<id>.json.
+// Whatever is in it is tj's, so every .json file there is the marker of a run.
+const runsDirName = "runs"
+
+// markerSuffix is the end of the name of the marker of a run: the run in
+// runs/<id>/ has its marker in runs/<id>.json, next to the directory and not
+// inside it, so that it can outlive the directory (see runDir).
+const markerSuffix = ".json"
 
 // uidHook lets a test pretend to be another user.
 var uidHook = testhooks.NewValueHook[int]()
 
-// runDir is the temporary directory of one run, <temp>/tj-<uid>/<random>: the
-// directory of the user holds the directories of all the runs, so the runs
+// runDir is the temporary directory of one run, <temp>/tj-<uid>/runs/<random>: the
+// directory of the user has a runs directory that holds all the runs, so the runs
 // can be listed without looking through the temporary directory, and a
 // private directory (mode 0700) keeps other users out. Inside the run there
 // is one directory for each action (<n>/worktree and <n>/worktree.json,
 // numbered 1, 2, 3 in the order the actions are made, whatever the name of the
-// target). One directory holds everything, so cleaning up after a run is
-// removing one directory.
+// target). The run has a marker next to it, <random>.json (its format, the
+// process, whether the run is kept, when it started): it is created before
+// the directory and removed after it, so the directory never exists without
+// its marker, and a run whose directory was not fully removed can still be
+// found by its marker.
 type runDir struct {
 	path string
-	keep bool
+	// marker is the path of the marker file of the run, path + markerSuffix.
+	marker string
+	keep   bool
 	// actions counts the actions made so far; the next one is numbered after it.
 	actions int
 }
 
-// userRunsDir makes (when it is not there) and checks the directory that holds
-// the runs of the current user: it must be a real directory, not a link,
-// owned by the user and private to them, because the temporary directory is
-// shared and someone else may have made it first.
-func userRunsDir(tempDir string) (string, error) {
+// ensureUserDir makes (when it is not there) and checks <temp>/tj-<uid>, the
+// directory of the current user (the runs are in its runs directory): it must
+// be a real directory, not a link, owned by the user and private to them,
+// because the temporary directory is shared and someone else may have made it
+// first.
+func ensureUserDir(tempDir string) (string, error) {
 	uid := uidHook.Apply(os.Getuid())
 	path := filepath.Join(tempDir, "tj-"+strconv.Itoa(uid))
 	if err := mkUserDirErrHook.Apply(os.Mkdir(path, 0o700)); err != nil && !errors.Is(err, fs.ErrExist) {
@@ -94,21 +111,43 @@ func newRunDir(tempDir string, keep bool) (*runDir, error) {
 	if tempDir == "" {
 		return nil, merrors.New("Options.TempDir is empty")
 	}
-	userDir, err := userRunsDir(tempDir)
+	userDir, err := ensureUserDir(tempDir)
 	if err != nil {
 		return nil, err
 	}
-	path, err := os.MkdirTemp(userDir, "")
-	if err = mkRunDirErrHook.Apply(err); err != nil {
+	runs := filepath.Join(userDir, runsDirName)
+	if err := mkRunsDirErrHook.Apply(os.Mkdir(runs, 0o700)); err != nil && !errors.Is(err, fs.ErrExist) {
 		return nil, merrors.Wrap(err)
 	}
-	// The marker lets a later cleanup tell the directories of tj from others,
-	// and know whether the process is still running.
-	if err := markerErrHook.Apply(os.WriteFile(filepath.Join(path, runDirMarker), []byte(strconv.Itoa(os.Getpid())+"\n"), 0o600)); err != nil {
-		_ = removeTree(path)
+
+	// The marker first: its name (<random>.json) is made unique by creating it, and the
+	// directory takes the same name without the suffix. Until the run is made, what is
+	// made is undone on every way out: the file is closed and removed.
+	f, err := os.CreateTemp(runs, "*"+markerSuffix)
+	success := false
+	defer func() {
+		if f != nil && !success { // (f is only set after an error when a test made the error up)
+			_ = f.Close()
+			_ = os.Remove(f.Name())
+		}
+	}()
+	if err = markerCreateErrHook.Apply(err); err != nil {
 		return nil, merrors.Wrap(err)
 	}
-	return &runDir{path: path, keep: keep}, nil
+	marker := f.Name()
+	data, _ := json.Marshal(runMarker{Format: markerFormat, PID: os.Getpid(), Keep: keep, Started: nowHook.Apply(time.Now()).UTC()}) // cannot fail: plain fields
+	_, writeErr := f.Write(append(data, '\n'))
+	closeErr := f.Close()
+	if err := markerErrHook.Apply(errors.Join(writeErr, closeErr)); err != nil {
+		return nil, merrors.Wrap(err)
+	}
+
+	path := strings.TrimSuffix(marker, markerSuffix)
+	if err := mkRunDirErrHook.Apply(os.Mkdir(path, 0o700)); err != nil {
+		return nil, merrors.Wrap(err)
+	}
+	success = true
+	return &runDir{path: path, marker: marker, keep: keep}, nil
 }
 
 // worktreeInfo is the content of worktree.json, next to the worktree of an
@@ -148,12 +187,20 @@ func (r *runDir) newWorktree(target string) (worktree string, remove func() erro
 	return worktree, remove, nil
 }
 
-// close removes the run directory, unless the run keeps its worktrees.
+// close removes the run directory and then its marker, unless the run keeps its
+// worktrees. The marker goes last: if the directory cannot be removed, the
+// marker stays and a later cleanup finds the run.
 func (r *runDir) close() error {
 	if r.keep {
 		return nil
 	}
-	return removeTree(r.path)
+	if err := closeDirErrHook.Apply(removeTree(r.path)); err != nil {
+		return merrors.Wrap(err, merrors.WithMessagef("cannot remove the run directory %s", r.path))
+	}
+	if err := closeMarkerErrHook.Apply(os.Remove(r.marker)); err != nil {
+		return merrors.Wrap(err, merrors.WithMessagef("cannot remove the marker %s", r.marker))
+	}
+	return nil
 }
 
 // removeTree removes a directory tree. A command can leave directories

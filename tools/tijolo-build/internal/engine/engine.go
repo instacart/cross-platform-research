@@ -74,9 +74,9 @@ func Run(ctx context.Context, o Options) Result {
 		}
 	}
 	if cmd.keep {
-		fmt.Fprintf(o.Stderr, "tj: the worktrees of the actions were kept in %s\ntj: to remove them: rm -rf %s\n", rd.path, shellQuote(rd.path))
-	} else if err := removeRunDirErrHook.Apply(rd.close()); err != nil {
-		fmt.Fprintf(o.Stderr, "tj: cannot remove %s: %v\n", rd.path, err)
+		fmt.Fprintf(o.Stderr, "tj: the worktrees of the actions were kept in %s\ntj: to remove them: rm -rf %s %s\n", rd.path, shellQuote(rd.path), shellQuote(rd.marker))
+	} else if err := rd.close(); err != nil {
+		fmt.Fprintf(o.Stderr, "tj: %v\n", err)
 	}
 	return res
 }

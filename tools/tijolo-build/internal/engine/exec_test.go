@@ -203,7 +203,7 @@ func TestExec(t *testing.T) {
 		require.NoError(t, runExecTarget("true"))
 		require.Error(t, runExecTarget("exit 1"))
 
-		entries, err := os.ReadDir(userDirOf(t, tempDir()))
+		entries, err := os.ReadDir(runsDirOf(t, tempDir()))
 		require.NoError(t, err)
 		assert.Empty(t, entries)
 	})
@@ -216,7 +216,7 @@ func TestExec(t *testing.T) {
 
 		require.NoError(t, runExecTarget("mkdir -p ro/deep && touch ro/deep/f && chmod 500 ro/deep ro"))
 
-		entries, err := os.ReadDir(userDirOf(t, tempDir()))
+		entries, err := os.ReadDir(runsDirOf(t, tempDir()))
 		require.NoError(t, err)
 		assert.Empty(t, entries)
 		assert.Empty(t, stderr.String(), "nothing to report: the removal worked")

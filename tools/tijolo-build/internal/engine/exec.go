@@ -19,9 +19,6 @@ var waitDelayHook = testhooks.NewValueHook[time.Duration]()
 // removeWorktreeErrHook lets a test make the removal of a worktree fail.
 var removeWorktreeErrHook = testhooks.NewErrHook()
 
-// removeRunDirErrHook lets a test make the removal of the run directory fail.
-var removeRunDirErrHook = testhooks.NewErrHook()
-
 // runTarget builds one target with the run function of its kind.
 func runTarget(ctx context.Context, o Options, rd *runDir, t Target) error {
 	k, ok := kinds[t.Kind]
