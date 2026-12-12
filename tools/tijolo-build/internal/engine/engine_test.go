@@ -66,7 +66,7 @@ func TestRun(t *testing.T) {
 		require.NoError(t, dead.Run())
 		leftover := filepath.Join(userRuns(), "leftover")
 		require.NoError(t, os.MkdirAll(filepath.Join(leftover, "1", "worktree"), 0o700))
-		require.NoError(t, os.WriteFile(leftover+markerSuffix, []byte(`{"format": "v1", "pid": `+strconv.Itoa(dead.Process.Pid)+`, "keep": false, "started": "2026-12-01T00:00:00Z"}`), 0o600))
+		require.NoError(t, os.WriteFile(leftover+markerSuffix, []byte(`{"format": "v1", "pid": `+strconv.Itoa(dead.Process.Pid)+`, "keep": false, "host": "`+thisHost()+`", "started": "2026-12-01T00:00:00Z"}`), 0o600))
 		return leftover
 	}
 	run := func() Result {
@@ -223,7 +223,20 @@ func TestRun(t *testing.T) {
 		require.Equal(t, 0, run().ExitCode, "stderr: %q", stderr.String())
 		assert.NoDirExists(t, leftover)
 		assert.NoFileExists(t, leftover+markerSuffix)
-		assert.Empty(t, stderr.String())
+		assert.Equal(t, "tj: removed 1 old run(s) of earlier builds\n", stderr.String())
+	})
+
+	t.Run("a cancelled build does not stop to clean up", func(t *testing.T) {
+		RunSetup(t)
+		write(t, "tijolo-build.yml", "targets:\n  - {name: one, kind: exec, command: 'true'}\n")
+		leftover := makeLeftover(t)
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+
+		res := Run(ctx, Options{Dir: dir(), TempDir: tempDir(), Env: env, Stdout: &stdout, Stderr: &stderr})
+
+		assert.Equal(t, 1, res.ExitCode)
+		assert.DirExists(t, leftover, "the next build, not this one, removes it")
 	})
 
 	t.Run("a kept run records that it was kept, and a later build leaves it", func(t *testing.T) {
@@ -236,7 +249,7 @@ func TestRun(t *testing.T) {
 		require.NoError(t, err)
 		var marker runMarker
 		require.NoError(t, json.Unmarshal(data, &marker))
-		assert.Equal(t, runMarker{Format: markerFormat, PID: os.Getpid(), Keep: true, Started: marker.Started}, marker)
+		assert.Equal(t, runMarker{Format: markerFormat, PID: os.Getpid(), Keep: true, Host: thisHost(), Started: marker.Started}, marker)
 
 		// make its process a dead one (a real kept run is always of a process that ended),
 		// so that only Keep can be what saves it from the next build

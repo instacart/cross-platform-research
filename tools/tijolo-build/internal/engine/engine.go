@@ -79,7 +79,9 @@ func Run(ctx context.Context, o Options) Result {
 	} else if err := rd.close(); err != nil {
 		fmt.Fprintf(o.Stderr, "tj: %v\n", err)
 	}
-	cleanOldRuns(filepath.Dir(rd.path), rd.marker, o.Stderr)
+	if ctx.Err() == nil { // a cancelled build exits at once; the next one cleans
+		cleanOldRuns(filepath.Dir(rd.path), rd.marker, o.Stderr)
+	}
 	return res
 }
 

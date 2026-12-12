@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -31,6 +32,9 @@ func TestCleanup(t *testing.T) {
 	// it, and its marker <name>.json. It returns both paths.
 	fakeRun := func(t *testing.T, name string, m runMarker) (dir, marker string) {
 		t.Helper()
+		if m.Host == "" {
+			m.Host = thisHost() // the usual run is one of this machine
+		}
 		if m.Format == "" {
 			m.Format = markerFormat
 		}
@@ -65,7 +69,7 @@ func TestCleanup(t *testing.T) {
 		assert.NoFileExists(t, deadMarker)
 		assert.DirExists(t, alive)
 		assert.FileExists(t, aliveMarker)
-		assert.Empty(t, stderr.String())
+		assert.Equal(t, "tj: removed 1 old run(s) of earlier builds\n", stderr.String())
 	})
 
 	t.Run("the current run is never removed, whatever its marker says", func(t *testing.T) {
@@ -87,6 +91,50 @@ func TestCleanup(t *testing.T) {
 		assert.DirExists(t, kept)
 		assert.FileExists(t, keptMarker)
 		assert.Empty(t, stderr.String())
+	})
+
+	t.Run("a run of another machine is left alone, since its process id means nothing here", func(t *testing.T) {
+		RunSetup(t)
+		foreign, _ := fakeRun(t, "foreign", runMarker{PID: deadPID(t), Host: "another-host"})
+
+		clean(otherMarker())
+
+		assert.DirExists(t, foreign)
+	})
+
+	t.Run("a marker without a host (as an earlier version wrote it) is left alone", func(t *testing.T) {
+		RunSetup(t)
+		hostless := filepath.Join(runsDir(), "hostless")
+		require.NoError(t, os.Mkdir(hostless, 0o700))
+		require.NoError(t, os.WriteFile(hostless+markerSuffix, []byte(`{"format": "v1", "pid": `+strconv.Itoa(deadPID(t))+`, "started": "2026-12-01T00:00:00Z"}`), 0o600))
+
+		clean(otherMarker())
+
+		assert.DirExists(t, hostless, "no host is not this machine's name, so its process id is not judged")
+	})
+
+	t.Run("a machine that cannot read its own name takes a hostless marker for its own", func(t *testing.T) {
+		RunSetup(t)
+		hostnameHook.WithValue("").SetupInTest(t)
+		hostless := filepath.Join(runsDir(), "hostless")
+		require.NoError(t, os.Mkdir(hostless, 0o700))
+		require.NoError(t, os.WriteFile(hostless+markerSuffix, []byte(`{"format": "v1", "pid": `+strconv.Itoa(deadPID(t))+`, "started": "2026-12-01T00:00:00Z"}`), 0o600))
+
+		clean(otherMarker())
+
+		assert.NoDirExists(t, hostless, "a known limitation: an unreadable name matches only another unreadable one")
+	})
+
+	t.Run("the name of the machine is what the marker is compared with", func(t *testing.T) {
+		RunSetup(t)
+		hostnameHook.WithValue("this-container").SetupInTest(t)
+		mine, _ := fakeRun(t, "mine", runMarker{PID: deadPID(t), Host: "this-container"})
+		theirs, _ := fakeRun(t, "theirs", runMarker{PID: deadPID(t), Host: "another-container"})
+
+		clean(otherMarker())
+
+		assert.NoDirExists(t, mine)
+		assert.DirExists(t, theirs)
 	})
 
 	t.Run("a marker whose directory is gone is removed when its process is gone, and left when it is alive", func(t *testing.T) {
@@ -113,8 +161,8 @@ func TestCleanup(t *testing.T) {
 			return dir
 		}
 		pid := strconv.Itoa(deadPID(t))
-		future := write("future", `{"format": "v2", "pid": `+pid+`}`)
-		unversioned := write("unversioned", `{"pid": `+pid+`}`)
+		future := write("future", `{"format": "v2", "pid": `+pid+`, "host": "`+thisHost()+`"}`)
+		unversioned := write("unversioned", `{"pid": `+pid+`, "host": "`+thisHost()+`"}`)
 		garbled := write("garbled", "not json")
 		unmarked := filepath.Join(runsDir(), "unmarked")
 		require.NoError(t, os.MkdirAll(filepath.Join(unmarked, "1"), 0o700))
@@ -157,7 +205,7 @@ func TestCleanup(t *testing.T) {
 
 		assert.NoDirExists(t, dead)
 		assert.NoFileExists(t, deadMarker)
-		assert.Empty(t, stderr.String(), "no failure to remove it")
+		assert.Equal(t, "tj: removed 1 old run(s) of earlier builds\n", stderr.String(), "no failure to remove it")
 	})
 
 	t.Run("files in the runs directory are left alone", func(t *testing.T) {
@@ -181,8 +229,63 @@ func TestCleanup(t *testing.T) {
 
 		assert.Contains(t, stderr.String(), "tj: cannot remove the old run "+first+": busy")
 		assert.Contains(t, stderr.String(), "tj: cannot remove the old run "+second+": busy", "the failure of the first did not stop the second")
+		assert.NotContains(t, stderr.String(), "old run(s) of earlier builds", "nothing was removed, so no summary")
 		assert.FileExists(t, firstMarker, "the marker goes last: the next cleanup finds the run again")
 		assert.FileExists(t, secondMarker)
+	})
+
+	t.Run("it says how many old runs it removed, and nothing when it removed none", func(t *testing.T) {
+		RunSetup(t)
+		pid := deadPID(t)
+		fakeRun(t, "a", runMarker{PID: pid})
+		fakeRun(t, "b", runMarker{PID: pid})
+		alive, _ := fakeRun(t, "alive", runMarker{PID: os.Getpid()})
+
+		clean(otherMarker())
+		assert.Equal(t, "tj: removed 2 old run(s) of earlier builds\n", stderr.String())
+
+		stderr.Reset()
+		clean(otherMarker())
+		assert.Empty(t, stderr.String())
+		assert.DirExists(t, alive)
+	})
+
+	t.Run("a run whose marker another build removed first is not counted again", func(t *testing.T) {
+		RunSetup(t)
+		dead, _ := fakeRun(t, "dead", runMarker{PID: deadPID(t)})
+		// the hook makes the removal of the marker report that it was already gone, as when another
+		// build that finished at the same time removed it between this one reading it and removing it
+		removeMarkerErrHook.WithError(fs.ErrNotExist).SetupInTest(t)
+
+		clean(otherMarker())
+
+		assert.NoDirExists(t, dead)
+		assert.Empty(t, stderr.String(), "nothing failed, and this build did not remove the run, so it does not say it did")
+	})
+
+	t.Run("removeMarker", func(t *testing.T) {
+		t.Run("a marker that is already gone is not an error (two builds that finish together)", func(t *testing.T) {
+			RunSetup(t)
+
+			removed, err := removeMarker(filepath.Join(runsDir(), "gone.json"))
+
+			assert.NoError(t, err)
+			assert.False(t, removed, "it was not there, so this call did not remove it")
+		})
+
+		t.Run("a failure to remove a marker names it", func(t *testing.T) {
+			RunSetup(t)
+			path := filepath.Join(runsDir(), "a.json")
+			require.NoError(t, os.WriteFile(path, nil, 0o600))
+			removeMarkerErrHook.WithError(errors.New("busy")).SetupInTest(t)
+
+			removed, err := removeMarker(path)
+
+			require.Error(t, err)
+			assert.False(t, removed)
+			assert.Contains(t, err.Error(), "cannot remove the marker "+path)
+			assert.Contains(t, err.Error(), "busy")
+		})
 	})
 
 	t.Run("a runs directory that cannot be read is not an error", func(t *testing.T) {

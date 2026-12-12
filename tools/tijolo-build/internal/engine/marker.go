@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"os"
 	"time"
 
 	"github.com/instacart/go-testhooks/testhooks"
@@ -8,6 +9,17 @@ import (
 
 // nowHook lets a test pick the time a run starts at.
 var nowHook = testhooks.NewValueHook[time.Time]()
+
+// hostnameHook lets a test pretend to run on another machine (or in another
+// container).
+var hostnameHook = testhooks.NewValueHook[string]()
+
+// thisHost is the name of the machine (or container) tj runs on, "" when it
+// cannot be read.
+func thisHost() string {
+	name, _ := os.Hostname()
+	return hostnameHook.Apply(name)
+}
 
 // markerFormat is the version of the marker, a string so that it reads as a
 // version. The only one so far is "v1". A reader that does not know the version
@@ -24,6 +36,10 @@ type runMarker struct {
 	PID int `json:"pid"`
 	// Keep says the run was made with --keep: its worktrees stay on purpose.
 	Keep bool `json:"keep"`
+	// Host is the machine (or container) the process ran on: a process id means
+	// nothing on another one, which can share this directory (a container that
+	// shares /tmp, a network folder).
+	Host string `json:"host,omitempty"`
 	// Started is when the run was made (UTC). It is there for people looking at
 	// a run; nothing is decided by it.
 	Started time.Time `json:"started"`

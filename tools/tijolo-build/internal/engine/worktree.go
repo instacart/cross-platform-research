@@ -23,7 +23,6 @@ var (
 	markerErrHook       = testhooks.NewErrHook()
 	markerCreateErrHook = testhooks.NewErrHook()
 	closeDirErrHook     = testhooks.NewErrHook()
-	closeMarkerErrHook  = testhooks.NewErrHook()
 	mkUserDirErrHook    = testhooks.NewErrHook()
 	mkRunsDirErrHook    = testhooks.NewErrHook()
 	statUserDirErrHook  = testhooks.NewErrHook()
@@ -135,7 +134,7 @@ func newRunDir(tempDir string, keep bool) (*runDir, error) {
 		return nil, merrors.Wrap(err)
 	}
 	marker := f.Name()
-	data, _ := json.Marshal(runMarker{Format: markerFormat, PID: os.Getpid(), Keep: keep, Started: nowHook.Apply(time.Now()).UTC()}) // cannot fail: plain fields
+	data, _ := json.Marshal(runMarker{Format: markerFormat, PID: os.Getpid(), Keep: keep, Host: thisHost(), Started: nowHook.Apply(time.Now()).UTC()}) // cannot fail: plain fields
 	_, writeErr := f.Write(append(data, '\n'))
 	closeErr := f.Close()
 	if err := markerErrHook.Apply(errors.Join(writeErr, closeErr)); err != nil {
@@ -197,10 +196,8 @@ func (r *runDir) close() error {
 	if err := closeDirErrHook.Apply(removeTree(r.path)); err != nil {
 		return merrors.Wrap(err, merrors.WithMessagef("cannot remove the run directory %s", r.path))
 	}
-	if err := closeMarkerErrHook.Apply(os.Remove(r.marker)); err != nil {
-		return merrors.Wrap(err, merrors.WithMessagef("cannot remove the marker %s", r.marker))
-	}
-	return nil
+	_, err := removeMarker(r.marker)
+	return err
 }
 
 // removeTree removes a directory tree. A command can leave directories

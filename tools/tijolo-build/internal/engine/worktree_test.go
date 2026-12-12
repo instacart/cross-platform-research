@@ -84,7 +84,7 @@ func TestWorktree(t *testing.T) {
 			require.NoError(t, err)
 			var marker runMarker
 			require.NoError(t, json.Unmarshal(data, &marker))
-			assert.Equal(t, runMarker{Format: markerFormat, PID: os.Getpid(), Started: marker.Started}, marker)
+			assert.Equal(t, runMarker{Format: markerFormat, PID: os.Getpid(), Host: thisHost(), Started: marker.Started}, marker)
 			assert.WithinDuration(t, time.Now(), marker.Started, 10*time.Second, "it records when the run started")
 		})
 
@@ -303,7 +303,7 @@ func TestWorktree(t *testing.T) {
 			RunSetup(t)
 			rd, err := newRunDir(tempDir(), false)
 			require.NoError(t, err)
-			closeMarkerErrHook.WithError(errors.New("busy")).SetupInTest(t)
+			removeMarkerErrHook.WithError(errors.New("busy")).SetupInTest(t)
 
 			err = rd.close()
 
