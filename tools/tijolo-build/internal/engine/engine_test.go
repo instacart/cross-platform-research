@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -47,6 +48,26 @@ func TestRun(t *testing.T) {
 		}
 		require.Equal(t, dir+markerSuffix, marker)
 		return dir, marker
+	}
+	// needDeadProcesses skips the test on a system that cannot tell that a process has
+	// ended (pidAlive says every process is alive there).
+	needDeadProcesses := func(t *testing.T) {
+		t.Helper()
+		ended := exec.Command("true")
+		require.NoError(t, ended.Run())
+		if pidAlive(ended.Process.Pid) {
+			t.Skip("this system cannot tell that a process has ended")
+		}
+	}
+	// makeLeftover makes the run of a process that is gone (a marker and a directory with an action).
+	makeLeftover := func(t *testing.T) string {
+		t.Helper()
+		dead := exec.Command("true")
+		require.NoError(t, dead.Run())
+		leftover := filepath.Join(userRuns(), "leftover")
+		require.NoError(t, os.MkdirAll(filepath.Join(leftover, "1", "worktree"), 0o700))
+		require.NoError(t, os.WriteFile(leftover+markerSuffix, []byte(`{"format": "v1", "pid": `+strconv.Itoa(dead.Process.Pid)+`, "keep": false, "started": "2026-12-01T00:00:00Z"}`), 0o600))
+		return leftover
 	}
 	run := func() Result {
 		return Run(context.Background(), Options{Dir: dir(), Args: args, TempDir: tempDir(), Env: env, Stdout: &stdout, Stderr: &stderr})
@@ -188,7 +209,24 @@ func TestRun(t *testing.T) {
 		assert.Equal(t, `'/tmp/it'\''s $HOME `+"`x`"+` é'`, shellQuote("/tmp/it's $HOME `x` é"))
 	})
 
-	t.Run("a kept run records that it was kept", func(t *testing.T) {
+	t.Run("a build removes the runs of processes that died, and list does not", func(t *testing.T) {
+		needDeadProcesses(t)
+		RunSetup(t)
+		write(t, "tijolo-build.yml", "targets:\n  - {name: one, kind: exec, command: 'true'}\n")
+		leftover := makeLeftover(t)
+
+		args = []string{"list"}
+		require.Equal(t, 0, run().ExitCode)
+		assert.DirExists(t, leftover, "list makes no run, so it cleans nothing")
+
+		args = []string{"build"}
+		require.Equal(t, 0, run().ExitCode, "stderr: %q", stderr.String())
+		assert.NoDirExists(t, leftover)
+		assert.NoFileExists(t, leftover+markerSuffix)
+		assert.Empty(t, stderr.String())
+	})
+
+	t.Run("a kept run records that it was kept, and a later build leaves it", func(t *testing.T) {
 		RunSetup(t)
 		write(t, "tijolo-build.yml", "targets:\n  - {name: one, kind: exec, command: 'true'}\n")
 		args = []string{"build", "--keep"}
@@ -200,7 +238,21 @@ func TestRun(t *testing.T) {
 		require.NoError(t, json.Unmarshal(data, &marker))
 		assert.Equal(t, runMarker{Format: markerFormat, PID: os.Getpid(), Keep: true, Started: marker.Started}, marker)
 
-		assert.DirExists(t, kept)
+		// make its process a dead one (a real kept run is always of a process that ended),
+		// so that only Keep can be what saves it from the next build
+		needDeadProcesses(t)
+		ended := exec.Command("true")
+		require.NoError(t, ended.Run())
+		marker.PID = ended.Process.Pid
+		data, err = json.Marshal(marker)
+		require.NoError(t, err)
+		require.NoError(t, os.WriteFile(keptMarker, data, 0o600))
+
+		args = []string{"build"}
+		require.Equal(t, 0, run().ExitCode)
+
+		assert.DirExists(t, kept, "a kept run is not removed by the next build, though its process is gone")
+		assert.FileExists(t, keptMarker)
 	})
 
 	t.Run("--keep also says where the worktrees are when a target fails", func(t *testing.T) {

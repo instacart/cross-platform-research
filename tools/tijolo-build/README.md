@@ -148,10 +148,15 @@ directory is removed when the run ends. `tj build --keep` leaves it, for looking
 saw and left, and prints where it is and the command that removes it (`rm -rf
 '<temp>/tj-<uid>/runs/<random>' '<temp>/tj-<uid>/runs/<random>.json'`).
 
-Every run has a marker next to its directory, `<temp>/tj-<uid>/runs/<random>.json` (`format`, the
-process id, whether the run was kept and when it started), made before the directory and removed
-after it, so a run is always found by its marker, even when removing the directory stopped half way.
-Everything in `runs` is `tj`'s. Nothing removes a run that was not removed (a killed `tj`) yet.
+A build also cleans up after runs that did not. Every run has a marker next to its directory,
+`<temp>/tj-<uid>/runs/<random>.json` (`format`, the process id, whether the run was kept and when it
+started), made before the directory and removed after it, so a cleanup that stops half way through a
+directory is finished by the next one. Everything in `runs` is `tj`'s, so every `.json` file there
+is the marker of a run. At the end of every build, `tj` removes the runs of the same user whose
+process is gone (it was killed or crashed before it could remove its own), the directory and then
+the marker. Everything else is left alone: runs kept with `--keep` (you remove those, with the
+command `tj` printed), runs whose process is still alive, runs whose marker has a format this
+version does not know (the only one so far is `v1`), and a directory without a marker.
 
 `tj list` prints a line for each target, in the order a full build runs them: `:name`, its kind,
 the targets it uses and the paths it produces. It reads the file and runs nothing.

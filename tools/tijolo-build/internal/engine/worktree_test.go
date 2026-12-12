@@ -96,10 +96,8 @@ func TestWorktree(t *testing.T) {
 			rd, err := newRunDir(tempDir(), true)
 
 			require.NoError(t, err)
-			data, err := os.ReadFile(rd.marker)
-			require.NoError(t, err)
-			var marker runMarker
-			require.NoError(t, json.Unmarshal(data, &marker))
+			marker, ok := readMarker(rd.marker)
+			require.True(t, ok)
 			assert.True(t, marker.Keep)
 			assert.True(t, marker.Started.Equal(then))
 		})
