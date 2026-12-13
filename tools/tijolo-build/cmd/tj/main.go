@@ -5,6 +5,8 @@ package main
 import (
 	"context"
 	"os"
+	"os/signal"
+	"syscall"
 
 	"github.com/instacart/go-testhooks/testhooks"
 
@@ -20,7 +22,28 @@ var (
 func main() {
 	run := runHook.Apply(engine.Run)
 	exit := exitHook.Apply(os.Exit)
+	signals := make(chan os.Signal, 2)
+	signal.Notify(signals, os.Interrupt, syscall.SIGTERM)
+	ctx, kill := signalContexts(signals, signal.Stop)
 	// The project is the current directory.
-	res := run(context.Background(), engine.Options{Dir: ".", Args: os.Args[1:], TempDir: os.TempDir(), Env: os.Environ(), Stdout: os.Stdout, Stderr: os.Stderr})
+	res := run(ctx, engine.Options{Dir: ".", Args: os.Args[1:], TempDir: os.TempDir(), Env: os.Environ(), Stdout: os.Stdout, Stderr: os.Stderr, Kill: kill})
 	exit(res.ExitCode)
+}
+
+// signalContexts turns the signals that ask tj to stop into two contexts: the
+// first signal cancels the first one (stop, and let the commands finish within
+// a grace period) and the second signal cancels the other one (kill the
+// commands at once). After the second one it calls release, which gives the
+// signals back to the system so that a third one ends tj itself.
+func signalContexts(signals chan os.Signal, release func(chan<- os.Signal)) (stop, kill context.Context) {
+	stop, cancelStop := context.WithCancel(context.Background())
+	kill, cancelKill := context.WithCancel(context.Background())
+	go func() {
+		<-signals
+		cancelStop()
+		<-signals
+		cancelKill()
+		release(signals)
+	}()
+	return stop, kill
 }

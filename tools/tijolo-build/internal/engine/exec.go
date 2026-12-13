@@ -53,9 +53,16 @@ func runExec(ctx context.Context, o Options, rd *runDir, t Target) error {
 	if cmd.Env == nil {
 		cmd.Env = []string{} // nil would make os/exec inherit the process environment
 	}
-	// When ctx is cancelled only the shell is killed; a command it started may keep the
-	// output streams open, so do not wait for them for long.
-	cmd.WaitDelay = waitDelayHook.Apply(5 * time.Second)
+	// Cancelling ctx stops the whole process group of the shell (within the
+	// grace period of killGroupOnCancel; this delay must stay longer than it),
+	// but a command that left the group may keep the output streams open, so do
+	// not wait for them for long after that.
+	kill := o.Kill
+	if kill == nil {
+		kill = context.Background()
+	}
+	finished := killGroupOnCancel(cmd, kill)
+	cmd.WaitDelay = waitDelayHook.Apply(10 * time.Second)
 	// The output of the command goes to the output of tj line by line, each
 	// line starting with the name of the target.
 	var logMu sync.Mutex
@@ -64,6 +71,7 @@ func runExec(ctx context.Context, o Options, rd *runDir, t Target) error {
 	cmd.Stdout = stdout
 	cmd.Stderr = stderr
 	err = cmd.Run()
+	finished()
 	if flushErr := errors.Join(stdout.Flush(), stderr.Flush()); err == nil && flushErr != nil {
 		err = flushErr
 	}

@@ -6,6 +6,7 @@ import (
 	"context"
 	"os"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -50,5 +51,26 @@ func TestTj(t *testing.T) {
 		main()
 
 		assert.Equal(t, []int{7}, exitCodes)
+	})
+
+	t.Run("the first signal cancels the stop context, the second the kill context and releases the signals", func(t *testing.T) {
+		RunSetup(t)
+		signals := make(chan os.Signal, 2)
+		released := make(chan struct{})
+		stop, kill := signalContexts(signals, func(got chan<- os.Signal) { assert.Equal(t, (chan<- os.Signal)(signals), got); close(released) })
+		require.NoError(t, stop.Err())
+		require.NoError(t, kill.Err())
+
+		signals <- os.Interrupt
+		require.Eventually(t, func() bool { return stop.Err() != nil }, 10*time.Second, time.Millisecond, "the first signal did not cancel the stop context")
+		assert.NoError(t, kill.Err())
+
+		signals <- os.Interrupt
+		require.Eventually(t, func() bool { return kill.Err() != nil }, 10*time.Second, time.Millisecond, "the second signal did not cancel the kill context")
+		select {
+		case <-released:
+		case <-time.After(10 * time.Second):
+			t.Fatal("the signals were not released after the second one")
+		}
 	})
 }

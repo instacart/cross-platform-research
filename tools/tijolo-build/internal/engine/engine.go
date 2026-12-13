@@ -29,6 +29,11 @@ type Options struct {
 	// Stdout and Stderr receive the engine's output and the output of the
 	// commands it runs.
 	Stdout, Stderr io.Writer
+	// Kill, once it is done, ends the grace period of the commands that are
+	// being stopped: they are killed at once. It only takes effect after the
+	// context passed to Run has been cancelled, which is what starts stopping
+	// them. Nil means never.
+	Kill context.Context
 }
 
 // Result is what Run reports back to its caller.
