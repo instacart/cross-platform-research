@@ -29,16 +29,16 @@ func TestLabel(t *testing.T) {
 			segments []Segment
 			path     string
 		}{
-			{":t", "", []Segment{{Name, "t"}}, ""},
-			{":t:/file.json", "", []Segment{{Name, "t"}, {PathPart, "/file.json"}}, "file.json"},
-			{":t:/dir", "", []Segment{{Name, "t"}, {PathPart, "/dir"}}, "dir"},
-			{":t:/dir/file.json", "", []Segment{{Name, "t"}, {PathPart, "/dir/file.json"}}, "dir/file.json"},
-			{":t:fileset", "", []Segment{{Name, "t"}, {Name, "fileset"}}, ""},
-			{":t:fileset:/file.json", "", []Segment{{Name, "t"}, {Name, "fileset"}, {PathPart, "/file.json"}}, "file.json"},
-			{":t:/dir:/file.json", "", []Segment{{Name, "t"}, {PathPart, "/dir"}, {PathPart, "/file.json"}}, "dir/file.json"},
-			{"./sub:t", "./sub", []Segment{{Name, "t"}}, ""},
-			{"./a/b:t:/x/y.z", "./a/b", []Segment{{Name, "t"}, {PathPart, "/x/y.z"}}, "x/y.z"},
-			{":a-b_1:f-1:/x", "", []Segment{{Name, "a-b_1"}, {Name, "f-1"}, {PathPart, "/x"}}, "x"},
+			{":t", ".", []Segment{{Name, "t"}}, ""},
+			{":t:/file.json", ".", []Segment{{Name, "t"}, {PathPart, "/file.json"}}, "file.json"},
+			{":t:/dir", ".", []Segment{{Name, "t"}, {PathPart, "/dir"}}, "dir"},
+			{":t:/dir/file.json", ".", []Segment{{Name, "t"}, {PathPart, "/dir/file.json"}}, "dir/file.json"},
+			{":t:fileset", ".", []Segment{{Name, "t"}, {Name, "fileset"}}, ""},
+			{":t:fileset:/file.json", ".", []Segment{{Name, "t"}, {Name, "fileset"}, {PathPart, "/file.json"}}, "file.json"},
+			{":t:/dir:/file.json", ".", []Segment{{Name, "t"}, {PathPart, "/dir"}, {PathPart, "/file.json"}}, "dir/file.json"},
+			{"./sub:t", "sub", []Segment{{Name, "t"}}, ""},
+			{"./a/b:t:/x/y.z", "a/b", []Segment{{Name, "t"}, {PathPart, "/x/y.z"}}, "x/y.z"},
+			{":a-b_1:f-1:/x", ".", []Segment{{Name, "a-b_1"}, {Name, "f-1"}, {PathPart, "/x"}}, "x"},
 		} {
 			t.Run(c.in, func(t *testing.T) {
 				l, err := Parse(c.in)
@@ -130,6 +130,20 @@ func TestLabel(t *testing.T) {
 		}
 	})
 
+	t.Run("a string without a colon is named once, like every other error", func(t *testing.T) {
+		for _, in := range []string{"t", "", "a/b"} {
+			_, err := Parse(in)
+			require.Error(t, err, in)
+			assert.Equal(t, 1, strings.Count(err.Error(), `in label "`+in+`"`), "Parse(%q): %v", in, err)
+			assert.Equal(t, 1, strings.Count(err.Error(), `"`+in+`"`), "Parse(%q): %v", in, err)
+
+			_, err = Normalize(in)
+			require.Error(t, err, in)
+			assert.Equal(t, 1, strings.Count(err.Error(), `in label "`+in+`"`), "Normalize(%q): %v", in, err)
+			assert.Equal(t, 1, strings.Count(err.Error(), `"`+in+`"`), "Normalize(%q): %v", in, err)
+		}
+	})
+
 	t.Run("every error names the whole label", func(t *testing.T) {
 		for _, in := range []string{":t:a/b", "sub:t", "./..:t", ":t:/a/"} {
 			_, err := Parse(in)
@@ -144,7 +158,7 @@ func TestLabel(t *testing.T) {
 		// accepts must print as it was written, have a relative clean path and have
 		// names and path parts of the right shape.
 		alphabet := []byte{':', '/', '.', 'a', '-'}
-		accepted, hints := 0, 0
+		accepted, hints, normalized := 0, 0, 0
 		hintRE := regexp.MustCompile(`(?:write|did you mean) ([^\s:?]+)`)
 		var walk func(prefix []byte, left int)
 		walk = func(prefix []byte, left int) {
@@ -156,7 +170,10 @@ func TestLabel(t *testing.T) {
 				assert.False(t, strings.HasPrefix(p, "/"), "%q has an absolute path %q", s, p)
 				assert.True(t, p == "" || path.Clean(p) == p, "%q has a path %q that is not clean", s, p)
 				assert.False(t, strings.HasPrefix(p, "../") || p == "..", "%q has a path %q outside the root", s, p)
-				assert.True(t, l.Dir == "" || strings.HasPrefix(l.Dir, "./"), "%q has the directory %q", s, l.Dir)
+				assert.True(t, l.Dir == "." || (path.Clean(l.Dir) == l.Dir && !strings.HasPrefix(l.Dir, "/") && !escapes(l.Dir)), "%q has the directory %q", s, l.Dir)
+				joined := path.Join(l.Dir, l.Path())
+				assert.True(t, !strings.HasPrefix(joined, "/") && !escapes(joined), "%q joins to %q, which must stay inside the root", s, joined)
+				assert.Equal(t, path.Clean(joined), joined, "%q joins to a clean path", s)
 				for _, seg := range l.Segments {
 					if seg.Kind == Name {
 						assert.True(t, ValidName(seg.Text), "%q has the name %q", s, seg.Text)
@@ -174,6 +191,22 @@ func TestLabel(t *testing.T) {
 					assert.NoError(t, err, "%q suggests the path part %q, which is not accepted", s, m[1])
 				}
 			}
+			// Normalize agrees with Parse on a canonical label, and what it accepts is
+			// a canonical label that Parse accepts too.
+			if n, err := Normalize(s); err == nil {
+				normalized++
+				_, rest, _ := strings.Cut(s, ":")
+				assert.Len(t, n.Segments, strings.Count(rest, ":")+1, "Normalize(%q) keeps the number of segments", s)
+				again, perr := Parse(n.String())
+				if assert.NoError(t, perr, "Normalize(%q) = %q is not canonical", s, n.String()) {
+					assert.Equal(t, n, again, "Normalize(%q)", s)
+				}
+				if p, perr := Parse(s); perr == nil {
+					assert.Equal(t, p, n, "Normalize must not change a canonical label %q", s)
+				}
+			} else if _, perr := Parse(s); perr == nil {
+				t.Errorf("Parse accepts %q but Normalize rejects it: %v", s, err)
+			}
 			if left == 0 {
 				return
 			}
@@ -185,6 +218,110 @@ func TestLabel(t *testing.T) {
 
 		assert.Greater(t, accepted, 50, "the enumeration should reach many valid labels")
 		assert.Greater(t, hints, 50, "the enumeration should reach many suggestions")
+		assert.Greater(t, normalized, accepted, "Normalize accepts more than Parse")
+	})
+
+	t.Run("Normalize turns a sound but non-canonical label into the canonical one", func(t *testing.T) {
+		for _, c := range []struct{ in, want string }{
+			// already canonical
+			{":t", ":t"},
+			{"./sub:t:/x", "./sub:t:/x"},
+			// the directory
+			{".:t", ":t"},
+			{"./:t", ":t"},
+			{"./.:t", ":t"},
+			{"sub:t", "./sub:t"},
+			{"./sub/:t", "./sub:t"},
+			{".//a:t", "./a:t"},
+			{"./a//b:t", "./a/b:t"},
+			{"./a/../b:t", "./b:t"},
+			{"a/./b:t", "./a/b:t"},
+			// path parts
+			{":t:/a//b", ":t:/a/b"},
+			{":t:/a/", ":t:/a"},
+			{":t:/./a", ":t:/a"},
+			{":t://a", ":t:/a"},
+			{":t:/a/../b", ":t:/b"},
+			{":t:/dir://x", ":t:/dir:/x"},
+			{"sub/:t:fileset://x/", "./sub:t:fileset:/x"},
+		} {
+			t.Run(c.in, func(t *testing.T) {
+				l, err := Normalize(c.in)
+
+				require.NoError(t, err)
+				assert.Equal(t, c.want, l.String())
+				again, err := Parse(l.String())
+				require.NoError(t, err, "the result is canonical: Parse accepts it")
+				assert.Equal(t, l, again)
+			})
+		}
+
+		l, err := Normalize(".:t")
+		require.NoError(t, err)
+		assert.Equal(t, ".", l.Dir)
+	})
+
+	t.Run("Normalize still rejects what is not sound", func(t *testing.T) {
+		for _, c := range []struct{ in, want string }{
+			{"t", "a target is written :t"},
+			{"", "it needs a colon"},
+			{"/abs:t", "must be relative"},
+			{"../x:t", "leaves the root"},
+			{"./a/../..:t", "leaves the root"},
+			{"./a\\b:t", "backslash"},
+			{":", "segment 1 is empty"},
+			{":t:", "segment 2 is empty"},
+			{":t::x", "segment 2 is empty"},
+			{":-t", "is not a valid name"},
+			{":t:a/b", "a name cannot contain /"}, // it does not guess that a path part was meant
+			{":/a", "the target"},
+			// a .. that leaves the root is never cleaned into an ordinary path
+			{":t:/..", "leaves the root"},
+			{":t:/../x", "leaves the root"},
+			{":t:/a/../..", "leaves the root"},
+			{":t:/a/../../x", "leaves the root"},
+			{":t://..", "leaves the root"},
+			// a path part that is the directory itself becomes an empty segment, which
+			// Parse rejects for now: the number of segments is never changed
+			{":t:/", "segment 2 is empty"},
+			{":t:/.", "segment 2 is empty"},
+			{":t:/a/..", "segment 2 is empty"},
+			{":t://", "segment 2 is empty"},
+			{":t:/dir:/.", "segment 3 is empty"},
+			{":/.", "segment 1 is empty"},
+			{":t:/a\tb", "control character"},
+		} {
+			t.Run(c.in, func(t *testing.T) {
+				_, err := Normalize(c.in)
+
+				require.Error(t, err)
+				assert.Contains(t, err.Error(), c.want)
+			})
+		}
+	})
+
+	t.Run("an error of Normalize names the label as it was written, and as it was normalized", func(t *testing.T) {
+		for _, in := range []string{"/abs:t", "../x:t", ":t:/../x", ":t:a/b"} {
+			_, err := Normalize(in)
+
+			require.Error(t, err, in)
+			assert.Contains(t, err.Error(), `in label "`+in+`"`, in)
+		}
+
+		_, err := Normalize(":t:/a/../..")
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), `path part "/.." leaves the root`)
+		assert.Contains(t, err.Error(), `in label ":t:/a/../..", normalized to ":t:/.."`)
+		assert.Equal(t, 1, strings.Count(err.Error(), "in label "), "the label is named once, whatever separates the lines")
+
+		_, err = Normalize(":t:/dir:/a/..")
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "segment 3 is empty")
+		assert.Contains(t, err.Error(), `in label ":t:/dir:/a/..", normalized to ":t:/dir:"`)
+
+		_, err = Normalize("sub/:t:b c")
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), `in label "sub/:t:b c", normalized to "./sub:t:b c"`)
 	})
 
 	t.Run("Target and Path of a Label that Parse did not make", func(t *testing.T) {
