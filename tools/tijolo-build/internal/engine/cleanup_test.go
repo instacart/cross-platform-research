@@ -106,7 +106,7 @@ func TestCleanup(t *testing.T) {
 		RunSetup(t)
 		hostless := filepath.Join(runsDir(), "hostless")
 		require.NoError(t, os.Mkdir(hostless, 0o700))
-		require.NoError(t, os.WriteFile(hostless+markerSuffix, []byte(`{"format": "v1", "pid": `+strconv.Itoa(deadPID(t))+`, "started": "2026-12-01T00:00:00Z"}`), 0o600))
+		require.NoError(t, os.WriteFile(hostless+markerSuffix, []byte(`{"format": "run/v1", "pid": `+strconv.Itoa(deadPID(t))+`, "started": "2026-12-01T00:00:00Z"}`), 0o600))
 
 		clean(otherMarker())
 
@@ -118,7 +118,7 @@ func TestCleanup(t *testing.T) {
 		hostnameHook.WithValue("").SetupInTest(t)
 		hostless := filepath.Join(runsDir(), "hostless")
 		require.NoError(t, os.Mkdir(hostless, 0o700))
-		require.NoError(t, os.WriteFile(hostless+markerSuffix, []byte(`{"format": "v1", "pid": `+strconv.Itoa(deadPID(t))+`, "started": "2026-12-01T00:00:00Z"}`), 0o600))
+		require.NoError(t, os.WriteFile(hostless+markerSuffix, []byte(`{"format": "run/v1", "pid": `+strconv.Itoa(deadPID(t))+`, "started": "2026-12-01T00:00:00Z"}`), 0o600))
 
 		clean(otherMarker())
 
@@ -161,7 +161,7 @@ func TestCleanup(t *testing.T) {
 			return dir
 		}
 		pid := strconv.Itoa(deadPID(t))
-		future := write("future", `{"format": "v2", "pid": `+pid+`, "host": "`+thisHost()+`"}`)
+		future := write("future", `{"format": "run/v2", "pid": `+pid+`, "host": "`+thisHost()+`"}`)
 		unversioned := write("unversioned", `{"pid": `+pid+`, "host": "`+thisHost()+`"}`)
 		garbled := write("garbled", "not json")
 		unmarked := filepath.Join(runsDir(), "unmarked")

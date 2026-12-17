@@ -66,7 +66,7 @@ func TestRun(t *testing.T) {
 		require.NoError(t, dead.Run())
 		leftover := filepath.Join(userRuns(), "leftover")
 		require.NoError(t, os.MkdirAll(filepath.Join(leftover, "1", "worktree"), 0o700))
-		require.NoError(t, os.WriteFile(leftover+markerSuffix, []byte(`{"format": "v1", "pid": `+strconv.Itoa(dead.Process.Pid)+`, "keep": false, "host": "`+thisHost()+`", "started": "2026-12-01T00:00:00Z"}`), 0o600))
+		require.NoError(t, os.WriteFile(leftover+markerSuffix, []byte(`{"format": "run/v1", "pid": `+strconv.Itoa(dead.Process.Pid)+`, "keep": false, "host": "`+thisHost()+`", "started": "2026-12-01T00:00:00Z"}`), 0o600))
 		return leftover
 	}
 	run := func() Result {

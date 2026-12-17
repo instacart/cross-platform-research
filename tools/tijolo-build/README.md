@@ -158,7 +158,7 @@ cancelled one leaves it to the next), `tj` removes the runs of the same user who
 says how many on one line. Everything else is left alone: runs kept with `--keep` (you remove those,
 with the command `tj` printed), runs whose process is still alive, runs made on another machine or
 container (a process id means nothing here), runs whose marker has a format this version does not
-know (the only one so far is `v1`), and a directory without a marker.
+know (the only one so far is `run/v1`), and a directory without a marker.
 
 `tj list` prints a line for each target, in the order a full build runs them: `:name`, its kind,
 the targets it uses and the paths it produces. It reads the file and runs nothing.
