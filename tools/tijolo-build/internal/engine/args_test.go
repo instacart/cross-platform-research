@@ -69,14 +69,28 @@ func TestArgs(t *testing.T) {
 			assert.Contains(t, err.Error(), `help takes no arguments, got "build"`)
 		})
 
+		t.Run("a target typed loosely is read like the canonical one", func(t *testing.T) {
+			for _, arg := range []string{":a", ".:a", "./:a", "./.:a"} {
+				t.Run(arg, func(t *testing.T) {
+					cmd, err := parseArgs([]string{"build", arg})
+
+					require.NoError(t, err)
+					assert.Equal(t, []string{"a"}, cmd.targets)
+				})
+			}
+		})
+
 		t.Run("mistakes are usage errors that say what is wrong", func(t *testing.T) {
 			for name, tc := range map[string]struct {
 				args []string
 				want string
 			}{
-				"a target without the colon":   {[]string{"build", "copy"}, `"copy" is not a target: targets are written :copy`},
-				"a target with a bad name":     {[]string{"build", ":a/b"}, `":a/b" is not a target: targets are written :name`},
-				"an empty target":              {[]string{"build", ":"}, `":" is not a target`},
+				"a target without the colon":   {[]string{"build", "copy"}, "not a label: a target is written :copy\nin label \"copy\""},
+				"a target with a bad name":     {[]string{"build", ":a/b"}, "\"a/b\" is a name and a name cannot contain /\nin label \":a/b\""},
+				"a path in the label":          {[]string{"build", ":a:/x"}, `":a:/x" refers to a part of the outputs of a target, which is not supported yet; use :a for all of them`},
+				"a fileset in the label":       {[]string{"build", ":a:files"}, `":a:files" refers to a part of the outputs of a target, which is not supported yet; use :a`},
+				"a directory in the label":     {[]string{"build", "./sub:a"}, `"./sub:a" refers to a target in another directory, which is not supported yet`},
+				"an empty target":              {[]string{"build", ":"}, "segment 1 is empty (empty segments are not supported yet)\nin label \":\""},
 				"an option":                    {[]string{"build", "--fast"}, `unknown option "--fast"`},
 				"an unknown command":           {[]string{"frobnicate"}, `unknown command "frobnicate"`},
 				"a target in place of command": {[]string{":a"}, `unknown command ":a" (did you mean: tj build :a)`},

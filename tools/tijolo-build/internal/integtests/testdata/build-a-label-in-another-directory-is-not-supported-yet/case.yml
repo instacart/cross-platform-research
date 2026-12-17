@@ -1,0 +1,5 @@
+# a directory in a label waits for more than one tijolo-build.yml
+args: [build, "./sub:one"]
+exit_code: 2
+stderr:
+  contains: ['"./sub:one" refers to a target in another directory, which is not supported yet']

@@ -1,0 +1,3 @@
+exit_code: 1
+stderr:
+  contains: ['":one:files" refers to a part of the outputs of a target, which is not supported yet; use :one for all of them', 'in the inputs of target two (tijolo-build.yml)']

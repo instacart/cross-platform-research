@@ -6,6 +6,8 @@ import (
 	"strings"
 
 	"github.com/instacart/go-merrors/merrors"
+
+	"github.com/instacart/cross-platform-research/tools/tijolo-build/internal/label"
 )
 
 // usage is what tj prints for help, and after a mistake on the command line.
@@ -57,17 +59,21 @@ func parseArgs(args []string) (command, error) {
 		var targets []string
 		keep := false
 		for _, arg := range args[1:] {
-			name, ok := strings.CutPrefix(arg, ":")
 			switch {
 			case arg == "--keep":
 				keep = true
 				continue
 			case strings.HasPrefix(arg, "-"):
 				return command{}, usageErrorf("unknown option %q", arg)
-			case !ok && validName.MatchString(arg):
-				return command{}, usageErrorf("%q is not a target: targets are written :%s", arg, arg)
-			case !ok || !validName.MatchString(name):
-				return command{}, usageErrorf("%q is not a target: targets are written :name (letters, digits, - and _)", arg)
+			}
+			// What a person types is read leniently: .:name is :name.
+			l, err := label.Normalize(arg)
+			if err != nil {
+				return command{}, usageErrorf("%v", err) // it names the label once
+			}
+			name, unsupported := targetName(l)
+			if unsupported != "" {
+				return command{}, usageErrorf("%q %s", arg, unsupported)
 			}
 			targets = append(targets, name)
 		}

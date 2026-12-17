@@ -1,0 +1,5 @@
+targets:
+  - name: one
+    kind: exec
+    command: echo one > one.txt
+    outputs: [one.txt]

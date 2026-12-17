@@ -2,4 +2,4 @@
 args: [build, one]
 exit_code: 2
 stderr:
-  contains: ['"one" is not a target: targets are written :one']
+  contains: ['not a label: a target is written :one', 'in label "one"']

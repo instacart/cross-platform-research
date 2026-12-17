@@ -16,6 +16,8 @@ import (
 	"github.com/instacart/go-merrors/merrors"
 	"github.com/instacart/go-testhooks/testhooks"
 	"go.yaml.in/yaml/v3"
+
+	"github.com/instacart/cross-platform-research/tools/tijolo-build/internal/label"
 )
 
 // configFile is the name of the file that describes the project's targets.
@@ -169,7 +171,7 @@ func loadConfig(dir string) (Config, error) {
 		switch {
 		case t.Name == "":
 			return Config{}, merrors.Errorf("%s: target %d has no name", configFile, i+1)
-		case !validName.MatchString(t.Name):
+		case !label.ValidName(t.Name):
 			return Config{}, merrors.Errorf("%s: %q is not a valid target name (letters, digits, - and _, and not starting with -)", configFile, t.Name)
 		case seen[t.Name]:
 			return Config{}, merrors.Errorf("%s: target %s is defined twice", configFile, t.Name)
@@ -225,12 +227,15 @@ func checkExec(t Target) error {
 			if strings.HasPrefix(p, ":") && field == "outputs" {
 				return merrors.Errorf("%s: target %s: output %q starts with a colon, which means a target in inputs; outputs are paths", configFile, t.Name, p)
 			}
-			if name, ok := strings.CutPrefix(p, ":"); ok && field == "inputs" {
-				if target, _, hasPart := strings.Cut(name, ":"); hasPart && validName.MatchString(target) {
-					return merrors.Errorf("%s: target %s: input %q refers to a part of the outputs of a target, which is not supported yet; use :%s for all of them", configFile, t.Name, p, target)
+			if strings.HasPrefix(p, ":") && field == "inputs" {
+				// A label in a build file is read strictly: one spelling.
+				l, err := label.Parse(p)
+				if err != nil {
+					// The label package names the label; this says where it was found.
+					return merrors.Wrap(err, merrors.WithMessagef("in the inputs of target %s (%s)", t.Name, configFile))
 				}
-				if !validName.MatchString(name) {
-					return merrors.Errorf("%s: target %s: input %q does not name a target (:name, with letters, digits, - and _)", configFile, t.Name, p)
+				if _, unsupported := targetName(l); unsupported != "" {
+					return merrors.Wrap(merrors.Errorf("%q %s", p, unsupported), merrors.WithMessagef("in the inputs of target %s (%s)", t.Name, configFile))
 				}
 				if seen[p] {
 					return merrors.Errorf("%s: target %s: inputs lists %q twice", configFile, t.Name, p)
@@ -260,11 +265,6 @@ func checkExec(t Target) error {
 	}
 	return nil
 }
-
-// validName is what a target name may look like. It is strict to start with:
-// names end up in labels and on the command line, and it is easier to allow
-// more later than to take names away.
-var validName = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_-]*$`)
 
 // Patterns of the messages of the YAML library that mention Go types.
 var (

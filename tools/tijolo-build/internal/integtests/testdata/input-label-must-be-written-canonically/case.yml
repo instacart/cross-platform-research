@@ -1,0 +1,4 @@
+# a label in the build file has one spelling, and the error says which
+exit_code: 1
+stderr:
+  contains: ['is not normalized: write /a/b', 'in label ":one:/a//b"', 'in the inputs of target two (tijolo-build.yml)']

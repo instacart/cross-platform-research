@@ -1,0 +1,5 @@
+# only :name is supported for now: a path in the label is a mistake on the command line, and nothing runs
+args: [build, ":one:/one.txt"]
+exit_code: 2
+stderr:
+  contains: ['":one:/one.txt" refers to a part of the outputs of a target, which is not supported yet; use :one for all of them']
