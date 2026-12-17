@@ -3,6 +3,7 @@ module github.com/instacart/cross-platform-research/tools/tijolo-build
 go 1.27.4
 
 require (
+	github.com/gowebpki/jcs v1.0.2
 	github.com/instacart/go-merrors v0.2.0
 	github.com/instacart/go-testhooks v0.1.1
 	github.com/instacart/go-testsetup v0.1.0

@@ -1,5 +1,7 @@
 github.com/go-errors/errors v1.5.1 h1:ZwEMSLRCapFLflTpT7NKaAc7ukJ8ZPEjzlxt8rPN8bk=
 github.com/go-errors/errors v1.5.1/go.mod h1:sIVyrIiJhuEF+Pj9Ebtd6P/rEYROXFi3BopGUQ5a5Og=
+github.com/gowebpki/jcs v1.0.2 h1:IY0Iv76ThSvocWinl2rphYmGLhMufS3ZD1giKqkI6ps=
+github.com/gowebpki/jcs v1.0.2/go.mod h1:caHbxgiKxrUu6KNItCUKoggR5/ZUSNxVCm9ZxWJXR0U=
 github.com/instacart/go-merrors v0.2.0 h1:+XGNIMXRfsOuwy7f6jQAxfHP2QhkN5QO7PT3ZwXko/Q=
 github.com/instacart/go-merrors v0.2.0/go.mod h1:vVjMK3WGpw+/6UN/LwofsLtLzA8IC/72mZKqERwXdSA=
 github.com/instacart/go-testhooks v0.1.1 h1:s18IXfqqHY4UdVpPn/BFQP4HvvhS+JCk8mniZAXd3e4=
