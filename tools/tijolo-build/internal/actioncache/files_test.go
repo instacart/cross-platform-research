@@ -11,7 +11,6 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/instacart/go-testhooks/testhooks"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -73,6 +72,12 @@ func TestFiles(t *testing.T) {
 		assert.Equal(t, `{"format":"action/v1","outputs":"`+r.Outputs.String()+`"}`+"\n", string(data))
 		assert.Equal(t, filepath.Join(root, "records", action("a").String()[:2], action("a").String()+".json"), c.path(action("a")))
 		assert.Empty(t, leftovers(t, root))
+	})
+
+	t.Run("TmpDir is where the writes are made", func(t *testing.T) {
+		root := dir(t)
+
+		assert.Equal(t, filepath.Join(root, "tmp"), NewFiles(root).TmpDir())
 	})
 
 	t.Run("an action without a record is not found", func(t *testing.T) {
@@ -203,10 +208,11 @@ func TestFiles(t *testing.T) {
 		assert.Empty(t, leftovers(t, root))
 	})
 
-	t.Run("a temporary file that cannot be made is an error", func(t *testing.T) {
+	t.Run("a temporary file that cannot be made is an error, and the old record stays", func(t *testing.T) {
 		root := dir(t)
+		c := NewFiles(root)
+		require.NoError(t, c.Put(action("a"), Result{Outputs: fileset("old")}))
 		tmp := filepath.Join(root, "tmp")
-		require.NoError(t, os.MkdirAll(tmp, 0o755))
 		require.NoError(t, os.Chmod(tmp, 0o555))
 		t.Cleanup(func() { _ = os.Chmod(tmp, 0o755) })
 		if f, err := os.Create(filepath.Join(tmp, "probe")); err == nil { // a user that can write anyway (root)
@@ -214,30 +220,26 @@ func TestFiles(t *testing.T) {
 			t.Skip("this user can write to a read-only directory")
 		}
 
-		require.Error(t, NewFiles(root).Put(action("a"), Result{Outputs: fileset("x")}))
+		err := c.Put(action("a"), Result{Outputs: fileset("new")})
+
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "cannot write the record of "+action("a").String())
+		got, getErr := c.Get(action("a"))
+		require.NoError(t, getErr)
+		assert.Equal(t, fileset("old"), got.Outputs, "the old record stays")
 	})
 
-	for name, hook := range map[string]interface {
-		WithError(error) testhooks.WithSetup
-	}{"sync": syncErrHook, "rename": renameErrHook} {
-		t.Run("a failing "+name+" is an error and leaves nothing in tmp", func(t *testing.T) {
-			root := dir(t)
-			c := NewFiles(root)
-			require.NoError(t, c.Put(action("a"), Result{Outputs: fileset("old")}))
-			hook.WithError(errors.New("disk trouble")).SetupInTest(t)
+	t.Run("a failing rename is an error and leaves nothing in tmp", func(t *testing.T) {
+		root := dir(t)
+		c := NewFiles(root)
+		renameErrHook.WithError(errors.New("disk trouble")).SetupInTest(t)
 
-			err := c.Put(action("a"), Result{Outputs: fileset("new")})
+		err := c.Put(action("a"), Result{Outputs: fileset("new")})
 
-			require.Error(t, err)
-			assert.Contains(t, err.Error(), "disk trouble")
-			assert.Empty(t, leftovers(t, root))
-			if name == "sync" { // a failed sync keeps the old record (the hook replaces the error of a rename that did happen, so there the new one is in place)
-				got, getErr := c.Get(action("a"))
-				require.NoError(t, getErr)
-				assert.Equal(t, fileset("old"), got.Outputs)
-			}
-		})
-	}
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "disk trouble")
+		assert.Empty(t, leftovers(t, root))
+	})
 
 	t.Run("several writers of the same action all succeed, and the record is one of theirs", func(t *testing.T) {
 		root := dir(t)

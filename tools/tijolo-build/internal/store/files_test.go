@@ -76,6 +76,12 @@ func TestFiles(t *testing.T) {
 		}
 	})
 
+	t.Run("TmpDir is where the writes are made", func(t *testing.T) {
+		root := dir(t)
+
+		assert.Equal(t, filepath.Join(root, "tmp"), NewFiles(root).TmpDir())
+	})
+
 	t.Run("an empty blob is stored", func(t *testing.T) {
 		s := NewFiles(dir(t))
 		k := keyOf("", key.File)
@@ -247,7 +253,7 @@ func TestFiles(t *testing.T) {
 
 	for name, hook := range map[string]interface {
 		WithError(error) testhooks.WithSetup
-	}{"sync": syncErrHook, "chmod": chmodErrHook, "link": linkErrHook} {
+	}{"chmod": chmodErrHook, "link": linkErrHook} {
 		t.Run("a failing "+name+" stops the write and leaves nothing", func(t *testing.T) {
 			root := dir(t)
 			s := NewFiles(root)

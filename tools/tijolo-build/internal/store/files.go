@@ -13,11 +13,11 @@ import (
 	"github.com/instacart/go-testhooks/testhooks"
 
 	"github.com/instacart/cross-platform-research/tools/tijolo-build/internal/key"
+	"github.com/instacart/cross-platform-research/tools/tijolo-build/internal/tmputil"
 )
 
 // Hooks that let tests make the steps of writing a blob fail.
 var (
-	syncErrHook  = testhooks.NewErrHook()
 	chmodErrHook = testhooks.NewErrHook()
 	linkErrHook  = testhooks.NewErrHook()
 )
@@ -31,19 +31,24 @@ var (
 // the bytes do not depend on it. Blobs are read-only (0444, and 0555 for an
 // executable).
 //
-// Writing is safe for several processes: the bytes go to a file in tmp/, are
-// synced and then linked to their name, which does not replace a blob that is
-// already there, so a reader never sees half a blob and two writers of the same
-// blob both succeed (the bytes are the same). The directory is not synced after
-// the link, so after a crash a blob may be missing even though Put returned: the
-// store then says it is not there, which is a miss. A Put that is killed leaves its
-// file in tmp/, which nothing cleans up yet.
+// Writing is safe for several processes: the bytes go to a locked file in tmp/
+// (see tmputil), are synced and then linked to their name, which does not
+// replace a blob that is already there. So a reader never sees half a blob, and
+// two writers of the same blob both succeed (the bytes are the same). The
+// directory is not synced after the link, so after a crash a blob may be missing
+// even though Put returned: the store then says it is not there, which is a
+// miss. A Put that is killed leaves its file in TmpDir, with no lock on it
+// any more.
 type Files struct {
 	dir string
 }
 
 // NewFiles returns the store in dir, which is made when the first blob is.
 func NewFiles(dir string) *Files { return &Files{dir: dir} }
+
+// TmpDir is the directory where blobs are written before they are linked to
+// their names; what a killed writer leaves is there.
+func (f *Files) TmpDir() string { return filepath.Join(f.dir, "tmp") }
 
 // path is where the blob of k is.
 func (f *Files) path(k key.Key) string {
@@ -60,47 +65,37 @@ func perm(m key.Mode) fs.FileMode {
 }
 
 // Put implements Store.
-func (f *Files) Put(k key.Key, r io.Reader) (err error) {
+func (f *Files) Put(k key.Key, r io.Reader) error {
 	if !k.Valid() {
 		return merrors.Errorf("cannot store under the invalid key %s", k)
 	}
 	final := f.path(k)
-	tmpDir := filepath.Join(f.dir, "tmp")
-	if err := os.MkdirAll(tmpDir, 0o755); err != nil {
-		return merrors.Wrap(err)
-	}
-	tmp, err := os.CreateTemp(tmpDir, "put-")
-	if err != nil {
-		return merrors.Wrap(err)
-	}
-	defer func() { _ = os.Remove(tmp.Name()) }() // the temporary name is always removed; after a link the blob keeps the file
 	h := sha256.New()
-	_, err = io.Copy(io.MultiWriter(tmp, h), r)
-	if err == nil {
-		err = merrors.Wrap(syncErrHook.Apply(tmp.Sync()))
-	}
-	if closeErr := tmp.Close(); err == nil {
-		err = merrors.Wrap(closeErr)
-	}
-	if err != nil {
-		return merrors.Wrap(err, merrors.WithMessagef("cannot write %s", k))
-	}
-	if [sha256.Size]byte(h.Sum(nil)) != k.Sum {
-		return merrors.Errorf("the bytes do not have the sum of %s", k)
-	}
-	if err = chmodErrHook.Apply(os.Chmod(tmp.Name(), perm(k.Mode))); err != nil {
-		return merrors.Wrap(err)
-	}
-	if err = os.MkdirAll(filepath.Dir(final), 0o755); err != nil {
-		return merrors.Wrap(err)
+	write := func(w io.Writer) error {
+		if _, err := io.Copy(io.MultiWriter(w, h), r); err != nil {
+			return merrors.Wrap(err)
+		}
+		if [sha256.Size]byte(h.Sum(nil)) != k.Sum {
+			return merrors.Errorf("the bytes do not have the sum of %s", k)
+		}
+		return nil
 	}
 	// A link, not a rename: it publishes the file without ever replacing one that is
-	// already there, which may be linked into worktrees (the temporary name is
-	// removed on the way out either way).
-	if err = linkErrHook.Apply(os.Link(tmp.Name(), final)); err != nil && !errors.Is(err, fs.ErrExist) {
-		return merrors.Wrap(err)
+	// already there, which may be linked into worktrees (Write removes the temporary
+	// name afterwards).
+	promote := func(tmp string) error {
+		if err := chmodErrHook.Apply(os.Chmod(tmp, perm(k.Mode))); err != nil {
+			return merrors.Wrap(err)
+		}
+		if err := os.MkdirAll(filepath.Dir(final), 0o755); err != nil {
+			return merrors.Wrap(err)
+		}
+		if err := linkErrHook.Apply(os.Link(tmp, final)); err != nil && !errors.Is(err, fs.ErrExist) {
+			return merrors.Wrap(err)
+		}
+		return nil
 	}
-	return nil
+	return merrors.Wrap(tmputil.Write(f.TmpDir(), write, promote), merrors.WithMessagef("cannot store %s", k))
 }
 
 // Open implements Store.
