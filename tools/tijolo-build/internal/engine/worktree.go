@@ -15,7 +15,6 @@ import (
 	"github.com/instacart/go-testhooks/testhooks"
 
 	"github.com/instacart/cross-platform-research/tools/tijolo-build/internal/fskey"
-	"github.com/instacart/cross-platform-research/tools/tijolo-build/internal/key"
 	"github.com/instacart/cross-platform-research/tools/tijolo-build/internal/manifest"
 )
 
@@ -254,7 +253,9 @@ func copyOutputsOf(projectDir, worktree, name string) error {
 }
 
 // extractOutputs copies the outputs of a target from the worktree to
-// <projectDir>/tj-out/<target>/ and returns the key of the fileset they make.
+// <projectDir>/tj-out/<target>/ and returns what they are: the manifest of the
+// files, which has the key of the fileset they make (its Key is checked here, so a
+// name that a manifest cannot hold fails the target).
 // The outputs are put together in a new staging directory under tj-out and then
 // moved into place, so a failure leaves what an earlier run produced and a
 // success replaces it completely. The key is made from that staged copy, so it
@@ -262,75 +263,69 @@ func copyOutputsOf(projectDir, worktree, name string) error {
 // a person who edits it, does not change it); another process of the same user
 // could still write into the staging directory before it is moved. A target
 // without outputs has the key of the empty fileset.
-func extractOutputs(worktree, projectDir, target string, outputs []string) (key.Key, error) {
+func extractOutputs(worktree, projectDir, target string, outputs []string) (manifest.Manifest, error) {
 	outRoot := filepath.Join(projectDir, outDir)
 	dst := filepath.Join(outRoot, target)
 	if len(outputs) == 0 {
 		if err := os.RemoveAll(dst); err != nil {
-			return key.Key{}, merrors.Wrap(err)
+			return manifest.Manifest{}, merrors.Wrap(err)
 		}
-		return keyOfOutputs(manifest.Manifest{})
+		return manifest.Manifest{}, nil
 	}
 	if err := os.MkdirAll(outRoot, 0o755); err != nil {
-		return key.Key{}, merrors.Wrap(err)
+		return manifest.Manifest{}, merrors.Wrap(err)
 	}
 	// Before anything is written under tj-out, so git never sees the outputs or the staging directory.
 	if err := ensureIgnoreFile(outRoot); err != nil {
-		return key.Key{}, merrors.Wrap(err)
+		return manifest.Manifest{}, merrors.Wrap(err)
 	}
 	staging, err := os.MkdirTemp(outRoot, "."+target+"-")
 	if err != nil {
-		return key.Key{}, merrors.Wrap(err)
+		return manifest.Manifest{}, merrors.Wrap(err)
 	}
 	defer os.RemoveAll(staging)
 	// MkdirTemp makes it 0700, and it becomes tj-out/<target>: make it like the directories below it.
 	if err := stagingChmodErrHook.Apply(os.Chmod(staging, 0o755)); err != nil {
-		return key.Key{}, merrors.Wrap(err)
+		return manifest.Manifest{}, merrors.Wrap(err)
 	}
 
 	tree := os.DirFS(worktree)
 	for _, out := range outputs {
 		if err := checkSource(worktree, out); err != nil {
 			if errors.Is(err, fs.ErrNotExist) {
-				return key.Key{}, merrors.Errorf("declared output %s was not created", out)
+				return manifest.Manifest{}, merrors.Errorf("declared output %s was not created", out)
 			}
-			return key.Key{}, merrors.Wrap(err, merrors.WithMessagef("output %s", out))
+			return manifest.Manifest{}, merrors.Wrap(err, merrors.WithMessagef("output %s", out))
 		}
 		if err := copyTree(tree, out, staging); err != nil {
-			return key.Key{}, err
+			return manifest.Manifest{}, err
 		}
 	}
-	k, err := keyOfDir(staging)
+	m, err := manifestOfDir(staging)
 	if err != nil {
-		return key.Key{}, err
+		return manifest.Manifest{}, err
 	}
 	// Everything is collected: from here on the new outputs replace the old ones.
 	if err := os.RemoveAll(dst); err != nil {
-		return key.Key{}, merrors.Wrap(err)
+		return manifest.Manifest{}, merrors.Wrap(err)
 	}
 	if err := renameErrHook.Apply(os.Rename(staging, dst)); err != nil {
-		return key.Key{}, merrors.Wrap(err)
+		return manifest.Manifest{}, merrors.Wrap(err)
 	}
-	return k, nil
+	return m, nil
 }
 
-// keyOfDir is the key of the fileset of the files under dir, with their paths
-// relative to it: the outputs of a target, as they were collected.
-func keyOfDir(dir string) (key.Key, error) {
+// manifestOfDir is the manifest of the files under dir, with their paths relative
+// to it, as they were collected, and checked to have a key.
+func manifestOfDir(dir string) (manifest.Manifest, error) {
 	m, err := fskey.ManifestFromPaths(os.DirFS(dir), []string{"."})
 	if err != nil {
-		return key.Key{}, merrors.Wrap(err, merrors.WithMessage("cannot read its outputs"))
+		return manifest.Manifest{}, merrors.Wrap(err, merrors.WithMessage("cannot read its outputs"))
 	}
-	return keyOfOutputs(m)
-}
-
-// keyOfOutputs is the key of the fileset of the outputs of a target.
-func keyOfOutputs(m manifest.Manifest) (key.Key, error) {
-	k, err := m.Key()
-	if err != nil {
-		return key.Key{}, merrors.Wrap(err, merrors.WithMessage("cannot make the key of its outputs"))
+	if _, err := m.Key(); err != nil {
+		return manifest.Manifest{}, merrors.Wrap(err, merrors.WithMessage("cannot make the key of its outputs"))
 	}
-	return k, nil
+	return m, nil
 }
 
 // ensureIgnoreFile makes git ignore the outputs of the build, so that no

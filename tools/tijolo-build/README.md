@@ -126,7 +126,8 @@ shown in pieces.
 
 ```
 tj build [--keep] [:target ...]    build the targets, with the targets they use (all of them by default)
-tj resolve :target                 build the target, with the targets it uses, and print the key of its outputs
+tj resolve :target[:/path]         build the target, with the targets it uses, and print the key of its outputs,
+                                   or of one file of them
 tj list                            list the targets, in the order they run in
 tj help                            print the usage
 ```
@@ -172,6 +173,11 @@ outputs that the run collects before it moves them into `tj-out`, so it is the k
 this run produced, whatever another `tj` or a person does to `tj-out/app` (it does not read it). A file name that
 a manifest cannot hold (a backslash, or text that is not valid UTF-8) makes the target fail. Symlinks
 are not supported yet, and nothing is stored or cached: the key only names what the outputs are.
+
+`tj resolve :app:/bin/app` prints the key of one file of the outputs instead, the path being the one
+in `tj-out/app`: `d:100644:<sha256>` for a plain file and `d:100755:<sha256>` for an executable one
+(the key of the bytes, as in the manifest of the outputs). A path that is not a file of the outputs
+is an error (exit code 1, after the target ran). `tj build` takes only whole targets.
 
 `tj list` prints a line for each target, in the order a full build runs them: `:name`, its kind,
 the targets it uses and the paths it produces. It reads the file and runs nothing.

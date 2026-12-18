@@ -18,6 +18,9 @@ import (
 	"github.com/stretchr/testify/require"
 
 	. "github.com/instacart/go-testsetup/testsetup"
+
+	"github.com/instacart/cross-platform-research/tools/tijolo-build/internal/key"
+	"github.com/instacart/cross-platform-research/tools/tijolo-build/internal/manifest"
 )
 
 func TestRun(t *testing.T) {
@@ -150,6 +153,49 @@ func TestRun(t *testing.T) {
 		assert.Contains(t, stderr.String(), "copy | copy-ran")
 		assert.NotContains(t, stderr.String(), "unused-ran", "only the target and what it uses run")
 		assert.Equal(t, "hello", read(t, "tj-out/copy/b"))
+	})
+
+	t.Run("resolve of :target:/path prints the key of that file, and fails for a path that is not a file of the outputs", func(t *testing.T) {
+		for _, tc := range []struct {
+			arg, want, failure string
+		}{
+			{arg: ":app:/d/f", want: "d:100644:2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824\n"},
+			{arg: ":app:/d/sub/g", want: "d:100644:2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824\n"},
+			{arg: ":app:/d/missing", failure: "d/missing is not in the outputs of :app"},
+			{arg: ":app:/d", failure: "d is a directory in the outputs of :app, not a file"},
+			{arg: ":app:/d/s", failure: "d/s is not in the outputs of :app"}, // a prefix of a name is not a directory
+		} {
+			t.Run(tc.arg, func(t *testing.T) {
+				RunSetup(t)
+				write(t, "a", "hello")
+				write(t, "tijolo-build.yml", `targets:
+  - {name: app, kind: exec, inputs: [a], command: "mkdir -p d/sub && cp a d/f && cp a d/sub/g", outputs: [d]}
+`)
+				args = []string{"resolve", tc.arg}
+
+				res := run()
+
+				if tc.failure == "" {
+					assert.Equal(t, 0, res.ExitCode)
+					assert.Equal(t, tc.want, stdout.String())
+					return
+				}
+				assert.Equal(t, 1, res.ExitCode)
+				assert.Empty(t, stdout.String())
+				assert.Contains(t, stderr.String(), tc.failure)
+			})
+		}
+	})
+
+	t.Run("printResolved reports a manifest that has no key", func(t *testing.T) {
+		var out bytes.Buffer
+		bad := manifest.Manifest{Entries: map[string]key.Key{`a\\b`: {Domain: key.Det, Mode: key.File}}}
+
+		err := printResolved(&out, "t", "", bad)
+
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "target t: cannot make the key of its outputs")
+		assert.Empty(t, out.String())
 	})
 
 	t.Run("resolve of a target that fails prints no key and exits with 1", func(t *testing.T) {

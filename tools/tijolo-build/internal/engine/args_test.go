@@ -5,6 +5,7 @@ package engine
 import (
 	"bytes"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/instacart/go-merrors/merrors"
@@ -41,28 +42,51 @@ func TestArgs(t *testing.T) {
 			assert.Contains(t, err.Error(), `list takes no arguments, got ":a"`)
 		})
 
-		t.Run("resolve takes exactly one target, written like the targets of build", func(t *testing.T) {
+		t.Run("resolve takes exactly one label, written like the targets of build", func(t *testing.T) {
 			for _, arg := range []string{":a", ".:a", "./:a"} {
-				cmd, err := parseArgs([]string{"resolve", arg})
-				require.NoError(t, err, arg)
-				assert.Equal(t, command{name: "resolve", targets: []string{"a"}}, cmd, arg)
+				t.Run(arg, func(t *testing.T) {
+					cmd, err := parseArgs([]string{"resolve", arg})
+
+					require.NoError(t, err)
+					assert.Equal(t, command{name: "resolve", targets: []string{"a"}}, cmd)
+				})
 			}
 
 			for _, tc := range []struct {
 				args []string
 				want string
 			}{
-				{[]string{"resolve"}, "resolve takes exactly one target, like :app"},
-				{[]string{"resolve", ":a", ":b"}, "resolve takes exactly one target, like :app"},
+				{[]string{"resolve"}, "resolve takes exactly one label, like :app or :app:/bin/app"},
+				{[]string{"resolve", ":a", ":b"}, "resolve takes exactly one label, like :app or :app:/bin/app"},
 				{[]string{"resolve", "--keep"}, `unknown option "--keep"`},
 				{[]string{"resolve", "a"}, "not a label: a target is written :a"},
-				{[]string{"resolve", ":a:/x"}, "not supported yet"},
+				{[]string{"resolve", ":a:files"}, `":a:files" refers to a part of the outputs of a target, which is not supported yet`},
+				{[]string{"resolve", ":a:files:/x"}, "not supported yet"},
+				{[]string{"resolve", ":a:/x:/y"}, "not supported yet"},
+				{[]string{"resolve", "./sub:a:/x"}, "refers to a target in another directory"},
 			} {
-				_, err := parseArgs(tc.args)
+				t.Run(strings.Join(tc.args, " "), func(t *testing.T) {
+					_, err := parseArgs(tc.args)
 
-				var usageErr *usageError
-				require.ErrorAs(t, err, &usageErr, tc.args)
-				assert.Contains(t, err.Error(), tc.want, tc.args)
+					var usageErr *usageError
+					require.ErrorAs(t, err, &usageErr)
+					assert.Contains(t, err.Error(), tc.want)
+				})
+			}
+		})
+
+		t.Run("resolve takes a file of the outputs as :target:/path", func(t *testing.T) {
+			for arg, want := range map[string]command{
+				":a:/f":        {name: "resolve", targets: []string{"a"}, file: "f"},
+				".:a:/d/f.txt": {name: "resolve", targets: []string{"a"}, file: "d/f.txt"},
+				"./:a:/d/f":    {name: "resolve", targets: []string{"a"}, file: "d/f"},
+			} {
+				t.Run(arg, func(t *testing.T) {
+					cmd, err := parseArgs([]string{"resolve", arg})
+
+					require.NoError(t, err)
+					assert.Equal(t, want, cmd)
+				})
 			}
 		})
 

@@ -1,0 +1,6 @@
+targets:
+  - name: app
+    kind: exec
+    inputs: [a]
+    command: mkdir -p dist/bin && cp a dist/data.txt && cp a dist/bin/tool && chmod +x dist/bin/tool
+    outputs: [dist]

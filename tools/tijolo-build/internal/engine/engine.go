@@ -10,7 +10,9 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/instacart/cross-platform-research/tools/tijolo-build/internal/key"
+	"github.com/instacart/go-merrors/merrors"
+
+	"github.com/instacart/cross-platform-research/tools/tijolo-build/internal/manifest"
 )
 
 // Options is everything Run needs. Nothing is read from the process (no
@@ -81,17 +83,19 @@ func Run(ctx context.Context, o Options) Result {
 		// Standard output is for the key alone, so that it can be read by a program.
 		runOptions.Stdout = o.Stderr
 	}
-	keys := map[string]key.Key{} // the key of the outputs of each target that ran
+	made := map[string]manifest.Manifest{} // the outputs of each target that ran
 	for _, target := range targets {
-		k, err := runTarget(ctx, runOptions, rd, target)
+		outs, err := runTarget(ctx, runOptions, rd, target)
 		if err != nil {
 			res = fail(o, err)
 			break
 		}
-		keys[target.Name] = k
+		made[target.Name] = outs
 	}
 	if cmd.name == "resolve" && res.ExitCode == 0 {
-		fmt.Fprintln(o.Stdout, keys[cmd.targets[0]])
+		if err := printResolved(o.Stdout, cmd.targets[0], cmd.file, made[cmd.targets[0]]); err != nil {
+			res = fail(o, err)
+		}
 	}
 	if cmd.keep {
 		fmt.Fprintf(o.Stderr, "tj: the worktrees of the actions were kept in %s\ntj: to remove them: rm -rf %s %s\n", rd.path, shellQuote(rd.path), shellQuote(rd.marker))
@@ -102,6 +106,29 @@ func Run(ctx context.Context, o Options) Result {
 		cleanOldRuns(filepath.Dir(rd.path), rd.marker, o.Stderr)
 	}
 	return res
+}
+
+// printResolved prints what tj resolve was asked for: the key of the outputs of the
+// target, or of the file of them at path.
+func printResolved(w io.Writer, target, path string, outs manifest.Manifest) error {
+	if path == "" {
+		k, err := outs.Key()
+		if err != nil {
+			return merrors.Wrap(err, merrors.WithMessagef("target %s: cannot make the key of its outputs", target))
+		}
+		fmt.Fprintln(w, k)
+		return nil
+	}
+	if k, ok := outs.Entries[path]; ok {
+		fmt.Fprintln(w, k)
+		return nil
+	}
+	for entry := range outs.Entries {
+		if strings.HasPrefix(entry, path+"/") {
+			return merrors.Errorf("%s is a directory in the outputs of :%s, not a file (directories are not supported yet)", path, target)
+		}
+	}
+	return merrors.Errorf("%s is not in the outputs of :%s", path, target)
 }
 
 // fail prints an error as tj reports it, with the usage text after a mistake on

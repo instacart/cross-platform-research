@@ -22,11 +22,11 @@ import (
 	. "github.com/instacart/go-testsetup/testsetup"
 
 	"github.com/instacart/cross-platform-research/tools/tijolo-build/internal/fskey"
-	"github.com/instacart/cross-platform-research/tools/tijolo-build/internal/key"
+	"github.com/instacart/cross-platform-research/tools/tijolo-build/internal/manifest"
 )
 
-// errOf drops the key of a call that returns a key and an error.
-func errOf(_ key.Key, err error) error { return err }
+// errOf drops the manifest of a call that returns a manifest and an error.
+func errOf(_ manifest.Manifest, err error) error { return err }
 
 // errInjector is what the hooks for errors offer: their types are not exported.
 type errInjector interface {
@@ -501,7 +501,9 @@ func TestWorktree(t *testing.T) {
 			got, err := extractOutputs(worktree(), project(), "t", []string{"d", "g"})
 
 			require.NoError(t, err)
-			assert.Equal(t, wantKey, got, "the key is of the collected files, not of what was in tj-out")
+			gotKey, err := got.Key()
+			require.NoError(t, err)
+			assert.Equal(t, wantKey, gotKey, "the key is of the collected files, not of what was in tj-out")
 		})
 
 		t.Run("a target without outputs has the key of the empty fileset, and its old outputs are removed", func(t *testing.T) {
@@ -512,7 +514,9 @@ func TestWorktree(t *testing.T) {
 			got, err := extractOutputs(worktree(), project(), "t", nil)
 
 			require.NoError(t, err)
-			assert.Equal(t, "d:040000:6bb5d7d303a904057df9c5b5d54ec9b459b6d067ce50f36a362e9deefd625843", got.String())
+			gotKey, err := got.Key()
+			require.NoError(t, err)
+			assert.Equal(t, "d:040000:6bb5d7d303a904057df9c5b5d54ec9b459b6d067ce50f36a362e9deefd625843", gotKey.String())
 			assert.NoDirExists(t, filepath.Join(out(), "t"))
 		})
 
@@ -536,14 +540,14 @@ func TestWorktree(t *testing.T) {
 			assert.FileExists(t, filepath.Join(out(), "t", "old"))
 		})
 
-		t.Run("keyOfDir reports what it cannot read", func(t *testing.T) {
+		t.Run("manifestOfDir reports what it cannot read", func(t *testing.T) {
 			RunSetup(t)
 			write(t, worktree(), "f", "x")
 			if err := os.Symlink("f", filepath.Join(worktree(), "link")); err != nil {
 				t.Skipf("this system cannot make a symlink: %v", err)
 			}
 
-			_, err := keyOfDir(worktree())
+			_, err := manifestOfDir(worktree())
 
 			require.Error(t, err)
 			assert.Contains(t, err.Error(), "cannot read its outputs")

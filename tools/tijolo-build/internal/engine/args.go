@@ -14,8 +14,9 @@ import (
 const usage = `usage: tj build [--keep] [:target ...]    build the targets, with the targets they use (all of
                                           them by default); --keep leaves the worktrees of the
                                           actions and prints where they are
-       tj resolve :target                 build the target, with the targets it uses, and print the
-                                          key of its outputs (the commands' output goes to standard error)
+       tj resolve :target[:/path]         build the target, with the targets it uses, and print the
+                                          key of its outputs, or of one file of them (the commands'
+                                          output goes to standard error)
        tj list                            list the targets, in the order they run in
        tj help                            print this text
 tj with no arguments is the same as tj build
@@ -37,6 +38,9 @@ type command struct {
 	targets []string
 	// keep says that the worktrees of the actions are not removed.
 	keep bool
+	// file is the path of one file of the outputs of the target that resolve
+	// prints the key of; empty means all of them.
+	file string
 }
 
 // parseArgs reads the arguments after the program name. No arguments is
@@ -77,16 +81,16 @@ func parseArgs(args []string) (command, error) {
 		return command{name: "build", targets: targets, keep: keep}, nil
 	case "resolve":
 		if len(args) != 2 {
-			return command{}, usageErrorf("resolve takes exactly one target, like :app")
+			return command{}, usageErrorf("resolve takes exactly one label, like :app or :app:/bin/app")
 		}
 		if strings.HasPrefix(args[1], "-") {
 			return command{}, usageErrorf("unknown option %q", args[1])
 		}
-		name, err := parseTarget(args[1])
+		name, file, err := parseResolved(args[1])
 		if err != nil {
 			return command{}, err
 		}
-		return command{name: "resolve", targets: []string{name}}, nil
+		return command{name: "resolve", targets: []string{name}, file: file}, nil
 	default:
 		if strings.HasPrefix(args[0], ":") {
 			return command{}, usageErrorf("unknown command %q (did you mean: tj build %s)", args[0], strings.Join(args, " "))
@@ -107,6 +111,21 @@ func parseTarget(arg string) (string, error) {
 		return "", usageErrorf("%q %s", arg, unsupported)
 	}
 	return name, nil
+}
+
+// parseResolved reads what tj resolve is given: a target, :name, or a file of its
+// outputs, :name:/path. It returns the name of the target and the path ("" for
+// the whole outputs).
+func parseResolved(arg string) (name, file string, err error) {
+	l, err := label.Normalize(arg)
+	if err != nil {
+		return "", "", usageErrorf("%v", err) // it names the label once
+	}
+	if l.Dir == "." && len(l.Segments) == 2 && l.Segments[1].Kind == label.PathPart {
+		return l.Target(), l.Path(), nil
+	}
+	name, err = parseTarget(arg)
+	return name, "", err
 }
 
 // selectTargets returns the targets to run: the ones named and, before them,

@@ -17,8 +17,8 @@ import (
 	"github.com/instacart/go-testhooks/testhooks"
 	"go.yaml.in/yaml/v3"
 
-	"github.com/instacart/cross-platform-research/tools/tijolo-build/internal/key"
 	"github.com/instacart/cross-platform-research/tools/tijolo-build/internal/label"
+	"github.com/instacart/cross-platform-research/tools/tijolo-build/internal/manifest"
 )
 
 // configFile is the name of the file that describes the project's targets.
@@ -119,7 +119,7 @@ func probeText(v any) string {
 type kind struct {
 	newSpec func() Spec
 	check   func(Target) error
-	run     func(context.Context, Options, *runDir, Target) (key.Key, error)
+	run     func(context.Context, Options, *runDir, Target) (manifest.Manifest, error)
 }
 
 // kinds are the built-in kinds of target, by name.

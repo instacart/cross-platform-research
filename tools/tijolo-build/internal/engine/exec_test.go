@@ -18,7 +18,7 @@ import (
 
 	. "github.com/instacart/go-testsetup/testsetup"
 
-	"github.com/instacart/cross-platform-research/tools/tijolo-build/internal/key"
+	"github.com/instacart/cross-platform-research/tools/tijolo-build/internal/manifest"
 )
 
 // inRunDir runs an exec target in a run directory of its own, removed afterwards.
@@ -27,11 +27,11 @@ func inRunDir(ctx context.Context, o Options, t Target) error {
 	return err
 }
 
-// inRunDirKey is inRunDir, and returns the key of the outputs too.
-func inRunDirKey(ctx context.Context, o Options, t Target) (key.Key, error) {
+// inRunDirKey is inRunDir, and returns the outputs of the target too.
+func inRunDirKey(ctx context.Context, o Options, t Target) (manifest.Manifest, error) {
 	rd, err := newRunDir(o.TempDir, false)
 	if err != nil {
-		return key.Key{}, err
+		return manifest.Manifest{}, err
 	}
 	defer func() { _ = rd.close() }()
 	return runExec(ctx, o, rd, t)
