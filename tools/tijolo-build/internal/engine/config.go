@@ -17,6 +17,7 @@ import (
 	"github.com/instacart/go-testhooks/testhooks"
 	"go.yaml.in/yaml/v3"
 
+	"github.com/instacart/cross-platform-research/tools/tijolo-build/internal/key"
 	"github.com/instacart/cross-platform-research/tools/tijolo-build/internal/label"
 )
 
@@ -118,7 +119,7 @@ func probeText(v any) string {
 type kind struct {
 	newSpec func() Spec
 	check   func(Target) error
-	run     func(context.Context, Options, *runDir, Target) error
+	run     func(context.Context, Options, *runDir, Target) (key.Key, error)
 }
 
 // kinds are the built-in kinds of target, by name.

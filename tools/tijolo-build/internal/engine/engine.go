@@ -9,6 +9,8 @@ import (
 	"io"
 	"path/filepath"
 	"strings"
+
+	"github.com/instacart/cross-platform-research/tools/tijolo-build/internal/key"
 )
 
 // Options is everything Run needs. Nothing is read from the process (no
@@ -79,16 +81,17 @@ func Run(ctx context.Context, o Options) Result {
 		// Standard output is for the key alone, so that it can be read by a program.
 		runOptions.Stdout = o.Stderr
 	}
+	keys := map[string]key.Key{} // the key of the outputs of each target that ran
 	for _, target := range targets {
-		if err := runTarget(ctx, runOptions, rd, target); err != nil {
+		k, err := runTarget(ctx, runOptions, rd, target)
+		if err != nil {
 			res = fail(o, err)
 			break
 		}
+		keys[target.Name] = k
 	}
 	if cmd.name == "resolve" && res.ExitCode == 0 {
-		if err := printOutputsKey(o, cmd.targets[0]); err != nil {
-			res = fail(o, err)
-		}
+		fmt.Fprintln(o.Stdout, keys[cmd.targets[0]])
 	}
 	if cmd.keep {
 		fmt.Fprintf(o.Stderr, "tj: the worktrees of the actions were kept in %s\ntj: to remove them: rm -rf %s %s\n", rd.path, shellQuote(rd.path), shellQuote(rd.marker))

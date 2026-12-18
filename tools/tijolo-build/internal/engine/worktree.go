@@ -13,6 +13,10 @@ import (
 
 	"github.com/instacart/go-merrors/merrors"
 	"github.com/instacart/go-testhooks/testhooks"
+
+	"github.com/instacart/cross-platform-research/tools/tijolo-build/internal/fskey"
+	"github.com/instacart/cross-platform-research/tools/tijolo-build/internal/key"
+	"github.com/instacart/cross-platform-research/tools/tijolo-build/internal/manifest"
 )
 
 // Hooks that let tests make file operations fail where permissions cannot.
@@ -250,49 +254,83 @@ func copyOutputsOf(projectDir, worktree, name string) error {
 }
 
 // extractOutputs copies the outputs of a target from the worktree to
-// <projectDir>/tj-out/<target>/. The new outputs are put together next to the
-// old ones and then moved into place, so a failure leaves what an earlier run
-// produced, and a success replaces it completely.
-func extractOutputs(worktree, projectDir, target string, outputs []string) error {
+// <projectDir>/tj-out/<target>/ and returns the key of the fileset they make.
+// The outputs are put together in a new staging directory under tj-out and then
+// moved into place, so a failure leaves what an earlier run produced and a
+// success replaces it completely. The key is made from that staged copy, so it
+// does not depend on what is in tj-out/<target> (another run that replaces it, or
+// a person who edits it, does not change it); another process of the same user
+// could still write into the staging directory before it is moved. A target
+// without outputs has the key of the empty fileset.
+func extractOutputs(worktree, projectDir, target string, outputs []string) (key.Key, error) {
 	outRoot := filepath.Join(projectDir, outDir)
 	dst := filepath.Join(outRoot, target)
 	if len(outputs) == 0 {
-		return merrors.Wrap(os.RemoveAll(dst))
+		if err := os.RemoveAll(dst); err != nil {
+			return key.Key{}, merrors.Wrap(err)
+		}
+		return keyOfOutputs(manifest.Manifest{})
 	}
 	if err := os.MkdirAll(outRoot, 0o755); err != nil {
-		return merrors.Wrap(err)
+		return key.Key{}, merrors.Wrap(err)
 	}
 	// Before anything is written under tj-out, so git never sees the outputs or the staging directory.
 	if err := ensureIgnoreFile(outRoot); err != nil {
-		return merrors.Wrap(err)
+		return key.Key{}, merrors.Wrap(err)
 	}
 	staging, err := os.MkdirTemp(outRoot, "."+target+"-")
 	if err != nil {
-		return merrors.Wrap(err)
+		return key.Key{}, merrors.Wrap(err)
 	}
 	defer os.RemoveAll(staging)
 	// MkdirTemp makes it 0700, and it becomes tj-out/<target>: make it like the directories below it.
 	if err := stagingChmodErrHook.Apply(os.Chmod(staging, 0o755)); err != nil {
-		return merrors.Wrap(err)
+		return key.Key{}, merrors.Wrap(err)
 	}
 
 	tree := os.DirFS(worktree)
 	for _, out := range outputs {
 		if err := checkSource(worktree, out); err != nil {
 			if errors.Is(err, fs.ErrNotExist) {
-				return merrors.Errorf("declared output %s was not created", out)
+				return key.Key{}, merrors.Errorf("declared output %s was not created", out)
 			}
-			return merrors.Wrap(err, merrors.WithMessagef("output %s", out))
+			return key.Key{}, merrors.Wrap(err, merrors.WithMessagef("output %s", out))
 		}
 		if err := copyTree(tree, out, staging); err != nil {
-			return err
+			return key.Key{}, err
 		}
+	}
+	k, err := keyOfDir(staging)
+	if err != nil {
+		return key.Key{}, err
 	}
 	// Everything is collected: from here on the new outputs replace the old ones.
 	if err := os.RemoveAll(dst); err != nil {
-		return merrors.Wrap(err)
+		return key.Key{}, merrors.Wrap(err)
 	}
-	return merrors.Wrap(renameErrHook.Apply(os.Rename(staging, dst)))
+	if err := renameErrHook.Apply(os.Rename(staging, dst)); err != nil {
+		return key.Key{}, merrors.Wrap(err)
+	}
+	return k, nil
+}
+
+// keyOfDir is the key of the fileset of the files under dir, with their paths
+// relative to it: the outputs of a target, as they were collected.
+func keyOfDir(dir string) (key.Key, error) {
+	m, err := fskey.ManifestFromPaths(os.DirFS(dir), []string{"."})
+	if err != nil {
+		return key.Key{}, merrors.Wrap(err, merrors.WithMessage("cannot read its outputs"))
+	}
+	return keyOfOutputs(m)
+}
+
+// keyOfOutputs is the key of the fileset of the outputs of a target.
+func keyOfOutputs(m manifest.Manifest) (key.Key, error) {
+	k, err := m.Key()
+	if err != nil {
+		return key.Key{}, merrors.Wrap(err, merrors.WithMessage("cannot make the key of its outputs"))
+	}
+	return k, nil
 }
 
 // ensureIgnoreFile makes git ignore the outputs of the build, so that no

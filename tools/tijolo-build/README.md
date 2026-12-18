@@ -163,12 +163,15 @@ know (the only one so far is `run/v1`), and a directory without a marker.
 
 `tj resolve :app` builds the target like `tj build :app` does and prints one line on standard
 output: the key of its outputs, `d:040000:<sha256>`. The output of the commands goes to standard
-error, so a program can read the key from standard output. The key is made from the files in
-`tj-out/app` and their paths there: the same bytes at the same paths give the same key, whatever
+error, so a program can read the key from standard output. The key is made from the files the target
+produced and their paths as they are in `tj-out/app`: the same bytes at the same paths give the same key, whatever
 the name of the target, the order its outputs were declared in or the permission bits other than the
 owner's execute bit (a file is a plain file or an executable, as in git). A target without outputs
-has the key of the empty fileset. Symlinks are not supported yet, and nothing is stored or cached:
-the command only names what the outputs are.
+has the key of the empty fileset. Every build makes this key: it is made from the copy of the
+outputs that the run collects before it moves them into `tj-out`, so it is the key of exactly what
+this run produced, whatever another `tj` or a person does to `tj-out/app` (it does not read it). A file name that
+a manifest cannot hold (a backslash, or text that is not valid UTF-8) makes the target fail. Symlinks
+are not supported yet, and nothing is stored or cached: the key only names what the outputs are.
 
 `tj list` prints a line for each target, in the order a full build runs them: `:name`, its kind,
 the targets it uses and the paths it produces. It reads the file and runs nothing.

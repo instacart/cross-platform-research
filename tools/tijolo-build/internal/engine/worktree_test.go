@@ -20,7 +20,13 @@ import (
 	"github.com/instacart/go-testhooks/testhooks"
 
 	. "github.com/instacart/go-testsetup/testsetup"
+
+	"github.com/instacart/cross-platform-research/tools/tijolo-build/internal/fskey"
+	"github.com/instacart/cross-platform-research/tools/tijolo-build/internal/key"
 )
+
+// errOf drops the key of a call that returns a key and an error.
+func errOf(_ key.Key, err error) error { return err }
 
 // errInjector is what the hooks for errors offer: their types are not exported.
 type errInjector interface {
@@ -431,7 +437,7 @@ func TestWorktree(t *testing.T) {
 		write(t, worktree(), "f", "x")
 		ignoreWriteErrHook.WithError(errors.New("disk full")).SetupInTest(t)
 
-		err := extractOutputs(worktree(), project(), "t", []string{"f"})
+		_, err := extractOutputs(worktree(), project(), "t", []string{"f"})
 
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "disk full")
@@ -481,12 +487,74 @@ func TestWorktree(t *testing.T) {
 	t.Run("extractOutputs", func(t *testing.T) {
 		out := func() string { return filepath.Join(project(), "tj-out") }
 
+		t.Run("it returns the key of the outputs, made from what was collected", func(t *testing.T) {
+			RunSetup(t)
+			write(t, worktree(), "d/f", "hello")
+			write(t, worktree(), "g", "other")
+			want, err := fskey.ManifestFromPaths(os.DirFS(worktree()), []string{"d", "g"})
+			require.NoError(t, err)
+			wantKey, err := want.Key()
+			require.NoError(t, err)
+
+			write(t, out(), "t/stale", "left by an earlier run, or by another tj")
+
+			got, err := extractOutputs(worktree(), project(), "t", []string{"d", "g"})
+
+			require.NoError(t, err)
+			assert.Equal(t, wantKey, got, "the key is of the collected files, not of what was in tj-out")
+		})
+
+		t.Run("a target without outputs has the key of the empty fileset, and its old outputs are removed", func(t *testing.T) {
+			RunSetup(t)
+			require.NoError(t, os.MkdirAll(filepath.Join(out(), "t"), 0o755))
+			write(t, out(), "t/old", "x")
+
+			got, err := extractOutputs(worktree(), project(), "t", nil)
+
+			require.NoError(t, err)
+			assert.Equal(t, "d:040000:6bb5d7d303a904057df9c5b5d54ec9b459b6d067ce50f36a362e9deefd625843", got.String())
+			assert.NoDirExists(t, filepath.Join(out(), "t"))
+		})
+
+		t.Run("old outputs that cannot be removed are an error, also for a target without outputs", func(t *testing.T) {
+			RunSetup(t)
+			write(t, out(), "t/old", "x")
+			lock(t, filepath.Join(out(), "t"), 0o555)
+
+			assertDenied(t, errOf(extractOutputs(worktree(), project(), "t", nil)), "old")
+		})
+
+		t.Run("an output named so that a manifest cannot hold it is an error, and the old outputs stay", func(t *testing.T) {
+			RunSetup(t)
+			write(t, worktree(), "d/a\\b", "x")
+			write(t, out(), "t/old", "x")
+
+			_, err := extractOutputs(worktree(), project(), "t", []string{"d"})
+
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "cannot make the key of its outputs")
+			assert.FileExists(t, filepath.Join(out(), "t", "old"))
+		})
+
+		t.Run("keyOfDir reports what it cannot read", func(t *testing.T) {
+			RunSetup(t)
+			write(t, worktree(), "f", "x")
+			if err := os.Symlink("f", filepath.Join(worktree(), "link")); err != nil {
+				t.Skipf("this system cannot make a symlink: %v", err)
+			}
+
+			_, err := keyOfDir(worktree())
+
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "cannot read its outputs")
+		})
+
 		t.Run("a project directory that cannot be written is an error", func(t *testing.T) {
 			RunSetup(t)
 			write(t, worktree(), "f", "x")
 			lock(t, project(), 0o555)
 
-			err := extractOutputs(worktree(), project(), "t", []string{"f"})
+			_, err := extractOutputs(worktree(), project(), "t", []string{"f"})
 
 			assertDenied(t, err, "tj-out")
 			assert.NoDirExists(t, out())
@@ -499,14 +567,14 @@ func TestWorktree(t *testing.T) {
 			lock(t, out(), 0o555)
 
 			// No ignore file yet: creating it fails, and nothing else was made.
-			assertDenied(t, extractOutputs(worktree(), project(), "t", []string{"f"}), ".gitignore")
+			assertDenied(t, errOf(extractOutputs(worktree(), project(), "t", []string{"f"})), ".gitignore")
 			assert.NoFileExists(t, filepath.Join(out(), ".gitignore"))
 
 			// With the ignore file there, it is the staging directory that cannot be made.
 			require.NoError(t, os.Chmod(out(), 0o755))
 			write(t, out(), ".gitignore", "*\n")
 			require.NoError(t, os.Chmod(out(), 0o555))
-			assertDenied(t, extractOutputs(worktree(), project(), "t", []string{"f"}), ".t-") // the staging directory
+			assertDenied(t, errOf(extractOutputs(worktree(), project(), "t", []string{"f"})), ".t-") // the staging directory
 			got, err := os.ReadFile(filepath.Join(out(), ".gitignore"))
 			require.NoError(t, err)
 			assert.Equal(t, "*\n", string(got))
@@ -521,7 +589,7 @@ func TestWorktree(t *testing.T) {
 			write(t, worktree(), "d/locked/x", "x")
 			lock(t, filepath.Join(worktree(), "d", "locked"), 0)
 
-			assertDenied(t, extractOutputs(worktree(), project(), "t", []string{"d"}), "locked")
+			assertDenied(t, errOf(extractOutputs(worktree(), project(), "t", []string{"d"})), "locked")
 			assert.NoDirExists(t, filepath.Join(out(), "t"))
 		})
 
@@ -530,7 +598,7 @@ func TestWorktree(t *testing.T) {
 			write(t, worktree(), "locked/x", "x")
 			lock(t, filepath.Join(worktree(), "locked"), 0)
 
-			err := extractOutputs(worktree(), project(), "t", []string{"locked/x"})
+			_, err := extractOutputs(worktree(), project(), "t", []string{"locked/x"})
 
 			require.Error(t, err)
 			assert.Contains(t, err.Error(), "output locked/x")
@@ -542,7 +610,7 @@ func TestWorktree(t *testing.T) {
 			write(t, out(), "t/ro/old", "old")
 			lock(t, filepath.Join(out(), "t", "ro"), 0o555)
 
-			err := extractOutputs(worktree(), project(), "t", []string{"f"})
+			_, err := extractOutputs(worktree(), project(), "t", []string{"f"})
 
 			assertDenied(t, err, "ro")
 			assert.FileExists(t, filepath.Join(out(), "t", "ro", "old"))
@@ -559,7 +627,7 @@ func TestWorktree(t *testing.T) {
 			RunSetup(t)
 			write(t, worktree(), "dist/all.txt", "x")
 
-			err := extractOutputs(worktree(), project(), "t", []string{"dist", "dist/all.txt"})
+			_, err := extractOutputs(worktree(), project(), "t", []string{"dist", "dist/all.txt"})
 
 			require.Error(t, err)
 			assert.Contains(t, err.Error(), "dist/all.txt is given twice")
@@ -573,7 +641,7 @@ func TestWorktree(t *testing.T) {
 					write(t, worktree(), "f", "x")
 					hook.WithError(errors.New("boom")).SetupInTest(t)
 
-					err := extractOutputs(worktree(), project(), "t", []string{"f"})
+					_, err := extractOutputs(worktree(), project(), "t", []string{"f"})
 
 					require.Error(t, err)
 					assert.Contains(t, err.Error(), "boom")

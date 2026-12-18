@@ -17,13 +17,21 @@ import (
 	"github.com/stretchr/testify/require"
 
 	. "github.com/instacart/go-testsetup/testsetup"
+
+	"github.com/instacart/cross-platform-research/tools/tijolo-build/internal/key"
 )
 
 // inRunDir runs an exec target in a run directory of its own, removed afterwards.
 func inRunDir(ctx context.Context, o Options, t Target) error {
+	_, err := inRunDirKey(ctx, o, t)
+	return err
+}
+
+// inRunDirKey is inRunDir, and returns the key of the outputs too.
+func inRunDirKey(ctx context.Context, o Options, t Target) (key.Key, error) {
 	rd, err := newRunDir(o.TempDir, false)
 	if err != nil {
-		return err
+		return key.Key{}, err
 	}
 	defer func() { _ = rd.close() }()
 	return runExec(ctx, o, rd, t)
@@ -237,7 +245,7 @@ func TestExec(t *testing.T) {
 	t.Run("an unknown kind is an error", func(t *testing.T) {
 		RunSetup(t)
 
-		err := runTarget(context.Background(), Options{Dir: dir(), TempDir: tempDir()}, nil, Target{Name: "t", Kind: "bogus"})
+		_, err := runTarget(context.Background(), Options{Dir: dir(), TempDir: tempDir()}, nil, Target{Name: "t", Kind: "bogus"})
 
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), `target t has unknown kind "bogus"`)
