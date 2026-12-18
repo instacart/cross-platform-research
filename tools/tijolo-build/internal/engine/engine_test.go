@@ -133,6 +133,51 @@ func TestRun(t *testing.T) {
 		assert.NoDirExists(t, filepath.Join(dir(), "tj-out", "other"))
 	})
 
+	t.Run("resolve prints the key of the outputs alone on standard output, and the commands' output on standard error", func(t *testing.T) {
+		RunSetup(t)
+		write(t, "a", "hello")
+		write(t, "tijolo-build.yml", `targets:
+  - {name: dep, kind: exec, command: "echo dep-ran; echo 1 > d", outputs: [d]}
+  - {name: copy, kind: exec, inputs: [a, ":dep"], command: "echo copy-ran; cp a b", outputs: [b]}
+  - {name: unused, kind: exec, command: "echo unused-ran >&2; echo x > u", outputs: [u]}
+`)
+		args = []string{"resolve", ":copy"}
+
+		require.Equal(t, 0, run().ExitCode, "stderr: %q", stderr.String())
+
+		assert.Regexp(t, `^d:040000:[0-9a-f]{64}\n$`, stdout.String(), "only the key")
+		assert.Contains(t, stderr.String(), "dep | dep-ran")
+		assert.Contains(t, stderr.String(), "copy | copy-ran")
+		assert.NotContains(t, stderr.String(), "unused-ran", "only the target and what it uses run")
+		assert.Equal(t, "hello", read(t, "tj-out/copy/b"))
+	})
+
+	t.Run("resolve of a target that fails prints no key and exits with 1", func(t *testing.T) {
+		RunSetup(t)
+		write(t, "tijolo-build.yml", `targets:
+  - {name: bad, kind: exec, command: "exit 3", outputs: [o]}
+`)
+		args = []string{"resolve", ":bad"}
+
+		assert.Equal(t, 1, run().ExitCode)
+
+		assert.Empty(t, stdout.String())
+		assert.Contains(t, stderr.String(), "target bad failed: exit status 3")
+	})
+
+	t.Run("resolve fails when the key of the outputs cannot be made", func(t *testing.T) {
+		RunSetup(t)
+		write(t, "tijolo-build.yml", `targets:
+  - {name: odd, kind: exec, command: "mkdir d && echo x > 'd/a\\b'", outputs: [d]}
+`)
+		args = []string{"resolve", ":odd"}
+
+		assert.Equal(t, 1, run().ExitCode)
+
+		assert.Empty(t, stdout.String())
+		assert.Contains(t, stderr.String(), "target odd: cannot make the key of its outputs")
+	})
+
 	t.Run("list prints the targets in the order they run in and runs nothing", func(t *testing.T) {
 		RunSetup(t)
 		write(t, "tijolo-build.yml", `targets:

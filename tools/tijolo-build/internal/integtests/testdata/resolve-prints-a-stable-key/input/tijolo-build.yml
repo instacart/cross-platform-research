@@ -1,0 +1,6 @@
+targets:
+  - name: copy
+    kind: exec
+    inputs: [a]
+    command: cp a b && echo noisy
+    outputs: [b]

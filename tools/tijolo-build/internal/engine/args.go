@@ -14,6 +14,8 @@ import (
 const usage = `usage: tj build [--keep] [:target ...]    build the targets, with the targets they use (all of
                                           them by default); --keep leaves the worktrees of the
                                           actions and prints where they are
+       tj resolve :target                 build the target, with the targets it uses, and print the
+                                          key of its outputs (the commands' output goes to standard error)
        tj list                            list the targets, in the order they run in
        tj help                            print this text
 tj with no arguments is the same as tj build
@@ -28,7 +30,7 @@ func usageErrorf(format string, args ...any) error {
 
 // command is a command line, parsed.
 type command struct {
-	// name is "build", "list" or "help".
+	// name is "build", "resolve", "list" or "help".
 	name string
 	// targets are the names of the targets to build, without the colon; none
 	// means all of them.
@@ -66,24 +68,45 @@ func parseArgs(args []string) (command, error) {
 			case strings.HasPrefix(arg, "-"):
 				return command{}, usageErrorf("unknown option %q", arg)
 			}
-			// What a person types is read leniently: .:name is :name.
-			l, err := label.Normalize(arg)
+			name, err := parseTarget(arg)
 			if err != nil {
-				return command{}, usageErrorf("%v", err) // it names the label once
-			}
-			name, unsupported := targetName(l)
-			if unsupported != "" {
-				return command{}, usageErrorf("%q %s", arg, unsupported)
+				return command{}, err
 			}
 			targets = append(targets, name)
 		}
 		return command{name: "build", targets: targets, keep: keep}, nil
+	case "resolve":
+		if len(args) != 2 {
+			return command{}, usageErrorf("resolve takes exactly one target, like :app")
+		}
+		if strings.HasPrefix(args[1], "-") {
+			return command{}, usageErrorf("unknown option %q", args[1])
+		}
+		name, err := parseTarget(args[1])
+		if err != nil {
+			return command{}, err
+		}
+		return command{name: "resolve", targets: []string{name}}, nil
 	default:
 		if strings.HasPrefix(args[0], ":") {
 			return command{}, usageErrorf("unknown command %q (did you mean: tj build %s)", args[0], strings.Join(args, " "))
 		}
 		return command{}, usageErrorf("unknown command %q", args[0])
 	}
+}
+
+// parseTarget reads a target as it is typed on the command line, and returns its
+// name. What a person types is read leniently: .:name is :name.
+func parseTarget(arg string) (string, error) {
+	l, err := label.Normalize(arg)
+	if err != nil {
+		return "", usageErrorf("%v", err) // it names the label once
+	}
+	name, unsupported := targetName(l)
+	if unsupported != "" {
+		return "", usageErrorf("%q %s", arg, unsupported)
+	}
+	return name, nil
 }
 
 // selectTargets returns the targets to run: the ones named and, before them,

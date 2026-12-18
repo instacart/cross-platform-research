@@ -46,7 +46,8 @@ type Result struct {
 // Run does what the command line in o.Args says: by default it reads
 // tijolo-build.yml in o.Dir and runs its targets in dependency order (see
 // Config.Targets), stopping at the first one that fails; with target names
-// it runs those targets and the ones they use.
+// it runs those targets and the ones they use. tj resolve does the same for one
+// target and then prints the key of its outputs.
 func Run(ctx context.Context, o Options) Result {
 	cmd, err := parseArgs(o.Args)
 	if err != nil {
@@ -73,10 +74,20 @@ func Run(ctx context.Context, o Options) Result {
 		return fail(o, err)
 	}
 	res := Result{}
+	runOptions := o
+	if cmd.name == "resolve" {
+		// Standard output is for the key alone, so that it can be read by a program.
+		runOptions.Stdout = o.Stderr
+	}
 	for _, target := range targets {
-		if err := runTarget(ctx, o, rd, target); err != nil {
+		if err := runTarget(ctx, runOptions, rd, target); err != nil {
 			res = fail(o, err)
 			break
+		}
+	}
+	if cmd.name == "resolve" && res.ExitCode == 0 {
+		if err := printOutputsKey(o, cmd.targets[0]); err != nil {
+			res = fail(o, err)
 		}
 	}
 	if cmd.keep {

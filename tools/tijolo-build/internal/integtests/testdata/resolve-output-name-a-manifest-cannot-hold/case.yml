@@ -1,0 +1,8 @@
+# a file whose name has a backslash cannot be listed in a manifest: resolve fails (build is not affected)
+args: [resolve, ":odd"]
+exit_code: 1
+stdout:
+  equals: ""
+stderr:
+  contains: ['the path has a backslash', 'target odd: cannot make the key of its outputs']
+ignore: [tj-out]

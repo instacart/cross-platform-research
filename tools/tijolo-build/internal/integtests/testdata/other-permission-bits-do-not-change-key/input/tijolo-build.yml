@@ -1,0 +1,6 @@
+targets:
+  - name: x
+    kind: exec
+    inputs: [a]
+    command: cp a b && chmod 600 b
+    outputs: [b]

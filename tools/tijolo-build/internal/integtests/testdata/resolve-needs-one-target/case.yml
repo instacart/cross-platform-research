@@ -1,0 +1,6 @@
+# resolve takes exactly one target
+args: [resolve, ":copy", ":copy"]
+exit_code: 2
+stderr:
+  contains: ['tj: resolve takes exactly one target, like :app']
+ignore: [tj-out]

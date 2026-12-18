@@ -126,6 +126,7 @@ shown in pieces.
 
 ```
 tj build [--keep] [:target ...]    build the targets, with the targets they use (all of them by default)
+tj resolve :target                 build the target, with the targets it uses, and print the key of its outputs
 tj list                            list the targets, in the order they run in
 tj help                            print the usage
 ```
@@ -159,6 +160,15 @@ says how many on one line. Everything else is left alone: runs kept with `--keep
 with the command `tj` printed), runs whose process is still alive, runs made on another machine or
 container (a process id means nothing here), runs whose marker has a format this version does not
 know (the only one so far is `run/v1`), and a directory without a marker.
+
+`tj resolve :app` builds the target like `tj build :app` does and prints one line on standard
+output: the key of its outputs, `d:040000:<sha256>`. The output of the commands goes to standard
+error, so a program can read the key from standard output. The key is made from the files in
+`tj-out/app` and their paths there: the same bytes at the same paths give the same key, whatever
+the name of the target, the order its outputs were declared in or the permission bits other than the
+owner's execute bit (a file is a plain file or an executable, as in git). A target without outputs
+has the key of the empty fileset. Symlinks are not supported yet, and nothing is stored or cached:
+the command only names what the outputs are.
 
 `tj list` prints a line for each target, in the order a full build runs them: `:name`, its kind,
 the targets it uses and the paths it produces. It reads the file and runs nothing.

@@ -1,0 +1,6 @@
+# another target with the same output bytes at the same path has the same key (compare resolve-prints-a-stable-key): the name of the target is not part of it
+args: [resolve, ":elsewhere"]
+stdout:
+  equals: |
+    d:040000:c2f16431f6d70d1b226552044dedf0d836b350b5700aa16f29ee0c2d0853bf0f
+ignore: [tj-out]

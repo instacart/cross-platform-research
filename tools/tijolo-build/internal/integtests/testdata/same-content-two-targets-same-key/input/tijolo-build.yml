@@ -1,0 +1,6 @@
+targets:
+  - name: elsewhere
+    kind: exec
+    inputs: [a]
+    command: cp a b
+    outputs: [b]

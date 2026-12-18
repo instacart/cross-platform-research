@@ -41,6 +41,31 @@ func TestArgs(t *testing.T) {
 			assert.Contains(t, err.Error(), `list takes no arguments, got ":a"`)
 		})
 
+		t.Run("resolve takes exactly one target, written like the targets of build", func(t *testing.T) {
+			for _, arg := range []string{":a", ".:a", "./:a"} {
+				cmd, err := parseArgs([]string{"resolve", arg})
+				require.NoError(t, err, arg)
+				assert.Equal(t, command{name: "resolve", targets: []string{"a"}}, cmd, arg)
+			}
+
+			for _, tc := range []struct {
+				args []string
+				want string
+			}{
+				{[]string{"resolve"}, "resolve takes exactly one target, like :app"},
+				{[]string{"resolve", ":a", ":b"}, "resolve takes exactly one target, like :app"},
+				{[]string{"resolve", "--keep"}, `unknown option "--keep"`},
+				{[]string{"resolve", "a"}, "not a label: a target is written :a"},
+				{[]string{"resolve", ":a:/x"}, "not supported yet"},
+			} {
+				_, err := parseArgs(tc.args)
+
+				var usageErr *usageError
+				require.ErrorAs(t, err, &usageErr, tc.args)
+				assert.Contains(t, err.Error(), tc.want, tc.args)
+			}
+		})
+
 		t.Run("--keep is an option of build, in any position among the targets", func(t *testing.T) {
 			cmd, err := parseArgs([]string{"build", ":a", "--keep", ":b"})
 			require.NoError(t, err)
