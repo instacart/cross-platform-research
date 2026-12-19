@@ -421,12 +421,18 @@ func copyTree(src fs.FS, rel, dst string) error {
 
 // copyFile copies the file rel of src to target with the given permissions,
 // streaming it so that a large file does not have to fit in memory.
-func copyFile(src fs.FS, rel, target string, perm fs.FileMode) (err error) {
+func copyFile(src fs.FS, rel, target string, perm fs.FileMode) error {
 	in, err := src.Open(rel)
 	if err != nil {
 		return err
 	}
 	defer in.Close()
+	return writeFile(target, in, perm)
+}
+
+// writeFile makes the file target with the bytes of r and the permissions perm
+// (as they are, whatever the umask).
+func writeFile(target string, r io.Reader, perm fs.FileMode) (err error) {
 	// O_EXCL: two paths that give the same file are a mistake, not something to overwrite.
 	out, err := os.OpenFile(target, os.O_CREATE|os.O_EXCL|os.O_WRONLY, perm)
 	if err = copyOpenErrHook.Apply(err); err != nil {
@@ -437,7 +443,7 @@ func copyFile(src fs.FS, rel, target string, perm fs.FileMode) (err error) {
 			err = closeErr
 		}
 	}()
-	_, err = io.Copy(out, in)
+	_, err = io.Copy(out, r)
 	if err = copyCopyErrHook.Apply(err); err != nil {
 		return err
 	}
