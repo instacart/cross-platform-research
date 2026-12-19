@@ -36,7 +36,8 @@ type Action struct {
 	// Only the last value of each name counts, and the order does not matter.
 	Env []string
 	// Inputs is the key of the fileset of everything in the worktree when the
-	// command starts.
+	// command starts. A fileset has files only, which is all there is to see: no
+	// directory is made in a worktree unless a file needs it.
 	Inputs key.Key
 }
 

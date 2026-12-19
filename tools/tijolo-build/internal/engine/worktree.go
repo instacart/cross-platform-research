@@ -386,7 +386,8 @@ func checkSource(root, rel string) error {
 
 // copyTree copies the file or directory rel of src to the same relative path
 // under dst, keeping file permissions. Paths are slash-separated until they
-// reach the filesystem. Symlinks are not supported yet.
+// reach the filesystem. Directories are made when a file needs them, so a directory
+// with no files in it is not copied. Symlinks are not supported yet.
 func copyTree(src fs.FS, rel, dst string) error {
 	return fs.WalkDir(src, rel, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -399,7 +400,9 @@ func copyTree(src fs.FS, rel, dst string) error {
 		}
 		switch {
 		case d.IsDir():
-			return merrors.Wrap(os.MkdirAll(target, 0o755))
+			// Not made here: a fileset has files only (like git), so a directory
+			// exists when a file needs it.
+			return nil
 		case info.Mode().IsRegular():
 			if err := copyMkdirErrHook.Apply(os.MkdirAll(filepath.Dir(target), 0o755)); err != nil {
 				return merrors.Wrap(err)

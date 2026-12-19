@@ -405,6 +405,42 @@ func TestWorktree(t *testing.T) {
 			assert.Contains(t, err.Error(), "src/x.txt is given twice")
 		})
 
+		t.Run("a directory with no files in it is not copied, and one with files in it is", func(t *testing.T) {
+			RunSetup(t)
+			require.NoError(t, os.MkdirAll(filepath.Join(project(), "src", "empty"), 0o755))
+			require.NoError(t, os.MkdirAll(filepath.Join(project(), "src", "nested", "empty"), 0o755))
+			write(t, project(), "src/full/f", "x")
+
+			require.NoError(t, copyInputs(project(), worktree(), []string{"src"}))
+
+			assert.FileExists(t, filepath.Join(worktree(), "src", "full", "f"))
+			assert.NoDirExists(t, filepath.Join(worktree(), "src", "empty"))
+			assert.NoDirExists(t, filepath.Join(worktree(), "src", "nested"))
+		})
+
+		t.Run("the outputs of another target are copied without its directories that have no files", func(t *testing.T) {
+			RunSetup(t)
+			outRoot := filepath.Join(project(), outDir)
+			write(t, outRoot, "dep/full/f", "x")
+			require.NoError(t, os.MkdirAll(filepath.Join(outRoot, "dep", "left", "by", "an", "earlier", "version"), 0o755))
+
+			require.NoError(t, copyInputs(project(), worktree(), []string{":dep"}))
+
+			assert.FileExists(t, filepath.Join(worktree(), "full", "f"))
+			assert.NoDirExists(t, filepath.Join(worktree(), "left"))
+		})
+
+		t.Run("an input that is a directory with no files gives an empty worktree", func(t *testing.T) {
+			RunSetup(t)
+			require.NoError(t, os.MkdirAll(filepath.Join(project(), "src"), 0o755))
+
+			require.NoError(t, copyInputs(project(), worktree(), []string{"src"}))
+
+			entries, err := os.ReadDir(worktree())
+			require.NoError(t, err)
+			assert.Empty(t, entries)
+		})
+
 		t.Run("something that is not a file or a directory is an error", func(t *testing.T) {
 			RunSetup(t)
 			require.NoError(t, os.MkdirAll(filepath.Join(project(), "src"), 0o755))
@@ -524,6 +560,18 @@ func TestWorktree(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, "d:040000:6bb5d7d303a904057df9c5b5d54ec9b459b6d067ce50f36a362e9deefd625843", gotKey.String())
 			assert.NoDirExists(t, filepath.Join(out(), "t"))
+		})
+
+		t.Run("a declared output that is a directory with no files has nothing to collect", func(t *testing.T) {
+			RunSetup(t)
+			require.NoError(t, os.MkdirAll(filepath.Join(worktree(), "d", "empty"), 0o755))
+
+			got, err := extractOutputs(worktree(), project(), "t", []string{"d"}, nil)
+
+			require.NoError(t, err)
+			assert.Empty(t, got.Entries)
+			assert.DirExists(t, filepath.Join(out(), "t"), "the outputs are there, and empty")
+			assert.NoDirExists(t, filepath.Join(out(), "t", "d"))
 		})
 
 		t.Run("keep is called with the staged copy and its manifest, before the outputs are moved into tj-out", func(t *testing.T) {

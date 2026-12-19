@@ -23,8 +23,9 @@ func actionKeyOf(worktree string, t Target, spec *execSpec, env []string) (actio
 	return actionkey.Action{Kind: t.Kind, Command: spec.Command, Outputs: spec.Outputs, Env: env, Inputs: inputs}.Key(), nil
 }
 
-// worktreeKey is the key of the fileset of the files in dir. A directory with
-// no files in it is not part of it.
+// worktreeKey is the key of the fileset of the files in dir. It is enough to look
+// at the files: a fileset has files only, and copyTree never makes a directory
+// with no files in it, so the worktree has none for the key to miss.
 func worktreeKey(dir string) (key.Key, error) {
 	fsys := os.DirFS(dir)
 	var paths []string

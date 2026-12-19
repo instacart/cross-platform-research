@@ -170,9 +170,10 @@ the name of the target, the order its outputs were declared in or the permission
 owner's execute bit (a file is a plain file or an executable, as in git). A target without outputs
 has the key of the empty fileset. Every build makes this key: it is made from the copy of the
 outputs that the run collects before it moves them into `tj-out`, so it is the key of exactly what
-this run produced, whatever another `tj` or a person does to `tj-out/app` (it does not read it). A file name that
+this run produced, whatever another `tj` or a person does to `tj-out/app` (it does not read it). A directory with no files in it is not part of a fileset, as in git: it is not copied into a
+worktree and it is not in the outputs, so what a command sees is what the key says. A file name that
 a manifest cannot hold (a backslash, or text that is not valid UTF-8) makes the target fail. Symlinks
-are not supported yet, and nothing is stored or cached: the key only names what the outputs are.
+are not supported yet.
 
 `tj resolve :app:/bin/app` prints the key of one file of the outputs instead, the path being the one
 in `tj-out/app`: `d:100644:<sha256>` for a plain file and `d:100755:<sha256>` for an executable one
