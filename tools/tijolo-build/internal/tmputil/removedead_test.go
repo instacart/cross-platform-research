@@ -148,18 +148,24 @@ func TestRemoveDead(t *testing.T) {
 		assert.Equal(t, []string{"a"}, names(t, dir))
 	})
 
-	t.Run("a lock that fails for another reason than a writer holding it is an error", func(t *testing.T) {
+	t.Run("a lock that fails for another reason than a writer holding it is an error, said once", func(t *testing.T) {
 		dir := t.TempDir()
 		file(t, dir, "a")
-		tryLockErrHook.WithError(errors.New("locking is not supported here")).SetupInTest(t)
+		file(t, dir, "b")
+		file(t, dir, "c")
+		hookErr := errors.New("locking is not supported here")
+		tryLockErrHook.WithError(hookErr).SetupInTest(t)
 
 		removed, err := RemoveDead(dir, later, time.Minute)
 
 		require.Error(t, err)
+		assert.ErrorIs(t, err, errCannotLock)
+		assert.ErrorIs(t, err, hookErr, "the cause is in the chain too")
 		assert.ErrorContains(t, err, "locking is not supported here")
 		assert.ErrorContains(t, err, "cannot lock "+filepath.Join(dir, "a"))
+		assert.Equal(t, 1, strings.Count(err.Error(), "locking is not supported here"), "the same cause is not repeated for every file")
 		assert.Zero(t, removed)
-		assert.Equal(t, []string{"a"}, names(t, dir))
+		assert.Equal(t, []string{"a", "b", "c"}, names(t, dir))
 	})
 
 	t.Run("a lock that is held is not an error: the file is left alone", func(t *testing.T) {

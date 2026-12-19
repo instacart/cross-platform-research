@@ -39,14 +39,18 @@ var (
 	afterCreateHook = testhooks.NewValueHook[func(name string)]()
 )
 
+// errCannotLock is the cause of a failure to lock a file: the system or the file
+// system cannot, as opposed to a lock that somebody holds, which is not an error.
+var errCannotLock = merrors.NewSentinel("a file could not be locked")
+
 // attempts is how many times Write makes a file again when a cleaner removed the
 // one it had just made, before it was locked.
 const attempts = 3
 
 // Write makes a file in dir, locked while it is written, and calls write with it,
 // then syncs it and calls promote with its name: promote moves the file to where
-// it belongs (a rename or a link). Whatever happens, the lock is released and the
-// temporary name is gone when Write returns: when promote returns nil, the file
+// it belongs (a rename or a link). Whatever happens, the temporary name is gone
+// and the lock is released when Write returns: when promote returns nil, the file
 // is where it was moved to, and when anything fails, nothing is left.
 func Write(dir string, write func(w io.Writer) error, promote func(name string) error) error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -72,19 +76,26 @@ func writeOnce(dir string, write func(w io.Writer) error, promote func(name stri
 	if err != nil {
 		return false, merrors.Wrap(err)
 	}
+	locked := false
 	// Remove the name only if it is still this file's (after a rename it is gone,
-	// or another writer's). Close first so open files can be removed on Windows.
+	// or another writer's). With the lock held, do it before closing, which
+	// releases the lock: a cleaner cannot take the name meanwhile, so nobody else
+	// can get it between the check and the removal. Without the lock the order
+	// protects nothing, and an open file cannot be removed everywhere: close first.
 	defer func() {
 		named := stillNamed(f)
-		_ = f.Close()
+		if !locked {
+			_ = f.Close()
+		}
 		if named {
 			_ = os.Remove(f.Name())
 		}
+		_ = f.Close()
 	}()
 	if hook := afterCreateHook.Apply(nil); hook != nil {
 		hook(f.Name())
 	}
-	locked, err := tryLock(f)
+	locked, err = tryLock(f)
 	if err = lockErrHook.Apply(err); err != nil {
 		return false, merrors.Wrap(err)
 	}

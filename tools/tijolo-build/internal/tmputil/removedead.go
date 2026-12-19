@@ -29,7 +29,8 @@ var (
 // a file that was just made, which its writer has not had time to lock. A
 // directory that is not there has nothing to remove. What is not a regular file
 // is left alone. A file that cannot be examined or removed does not stop the
-// others: the errors are joined. A file that is gone by then (its writer
+// others: the errors are joined, except that a system that cannot lock files is
+// said once, not for every file. A file that is gone by then (its writer
 // finished) is not an error, and is not counted.
 func RemoveDead(dir string, now time.Time, minAge time.Duration) (int, error) {
 	entries, err := os.ReadDir(dir)
@@ -46,11 +47,14 @@ func RemoveDead(dir string, now time.Time, minAge time.Duration) (int, error) {
 			continue
 		}
 		dead, err := removeIfUnlocked(filepath.Join(dir, e.Name()), now.Add(-minAge))
-		if err != nil {
-			errs = append(errs, err)
-		}
 		if dead {
 			removed++
+		}
+		if err != nil {
+			errs = append(errs, err)
+			if errors.Is(err, errCannotLock) {
+				break // the same for every file: it is said once
+			}
 		}
 	}
 	return removed, errors.Join(errs...)

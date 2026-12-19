@@ -31,14 +31,15 @@ var (
 // the bytes do not depend on it. Blobs are read-only (0444, and 0555 for an
 // executable).
 //
-// Writing is safe for several processes: the bytes go to a locked file in tmp/
-// (see tmputil), are synced and then linked to their name, which does not
+// Writing is safe for several processes on Unix: the bytes go to a locked file
+// in tmp/ (see tmputil), are synced and then linked to their name, which does not
 // replace a blob that is already there. So a reader never sees half a blob, and
 // two writers of the same blob both succeed (the bytes are the same). The
 // directory is not synced after the link, so after a crash a blob may be missing
 // even though Put returned: the store then says it is not there, which is a
-// miss. A Put that is killed leaves its file in TmpDir, with no lock on it
-// any more.
+// miss. A Put that is killed leaves its file in TmpDir, with no lock on it any
+// more. Put needs a file system that can lock files, and fails where there is
+// none (Windows, which is not supported yet).
 type Files struct {
 	dir string
 }

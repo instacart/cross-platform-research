@@ -26,11 +26,12 @@ var (
 // Writing is safe for several processes on Unix: the record goes to a locked
 // file in tmp/ (see tmputil), is synced and renamed into place, which replaces
 // the old record atomically, so a reader sees the old record or the new one,
-// never half of one. On Windows, which is not supported, a rename onto a file
-// that is open can fail. The directory is not synced after the rename, so after
-// a crash the old record may come back or a new one may be missing: that is a
-// miss or an older result of the same action, never a wrong one. A Put that is
-// killed leaves its file in TmpDir, with no lock on it any more.
+// never half of one. Put needs a file system that can lock files, and fails
+// where there is none (Windows, which is not supported yet). The directory is
+// not synced after the rename, so after a crash the old record may come back or a
+// new one may be missing: that is a miss or an older result of the same action,
+// never a wrong one. A Put that is killed leaves its file in TmpDir, with no lock
+// on it any more.
 type Files struct {
 	dir string
 }

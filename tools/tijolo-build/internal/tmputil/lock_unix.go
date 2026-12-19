@@ -22,6 +22,6 @@ func tryLock(f *os.File) (bool, error) {
 	case errors.Is(err, syscall.EWOULDBLOCK):
 		return false, nil
 	default:
-		return false, merrors.Wrap(err, merrors.WithMessagef("cannot lock %s (the file system must support flock)", f.Name()))
+		return false, merrors.Wrap(errors.Join(errCannotLock, err), merrors.WithMessagef("cannot lock %s (the file system must support flock)", f.Name()))
 	}
 }

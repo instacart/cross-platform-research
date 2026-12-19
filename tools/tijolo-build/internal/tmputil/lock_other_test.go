@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -21,21 +22,27 @@ func TestUnsupported(t *testing.T) {
 
 		require.Error(t, err)
 		assert.ErrorContains(t, err, "not supported on this system yet")
+		assert.ErrorIs(t, err, errCannotLock)
 		entries, readErr := os.ReadDir(dir)
 		require.NoError(t, readErr)
 		assert.Empty(t, entries)
 	})
 
-	t.Run("RemoveDead says so too when it has a file to lock, and leaves it alone", func(t *testing.T) {
+	t.Run("RemoveDead says so once when it has files to lock, and leaves them alone", func(t *testing.T) {
 		dir := t.TempDir()
-		path := filepath.Join(dir, "old")
-		require.NoError(t, os.WriteFile(path, []byte("x"), 0o644))
+		paths := []string{filepath.Join(dir, "a"), filepath.Join(dir, "b")}
+		for _, path := range paths {
+			require.NoError(t, os.WriteFile(path, []byte("x"), 0o644))
+		}
 
 		removed, err := RemoveDead(dir, time.Now().Add(time.Hour), time.Minute)
 
 		require.Error(t, err)
-		assert.ErrorContains(t, err, "not supported on this system yet")
+		assert.ErrorIs(t, err, errCannotLock)
+		assert.Equal(t, 1, strings.Count(err.Error(), "not supported on this system yet"), "said once, not for every file")
 		assert.Zero(t, removed)
-		assert.FileExists(t, path)
+		for _, path := range paths {
+			assert.FileExists(t, path)
+		}
 	})
 }
