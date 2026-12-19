@@ -16,6 +16,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/instacart/cross-platform-research/tools/tijolo-build/internal/actioncache"
 	"github.com/instacart/cross-platform-research/tools/tijolo-build/internal/key"
 	"github.com/instacart/cross-platform-research/tools/tijolo-build/internal/manifest"
 	"github.com/instacart/cross-platform-research/tools/tijolo-build/internal/store"
@@ -95,6 +96,37 @@ func TestCache(t *testing.T) {
 		require.NotNil(t, c)
 		assert.Contains(t, stderr.String(), "tj: cannot clean up "+filepath.Join(dir, "store", "tmp"))
 		assert.Contains(t, stderr.String(), "tj: cannot clean up "+filepath.Join(dir, "actions", "tmp"))
+	})
+
+	t.Run("a cache that is nil records nothing", func(t *testing.T) {
+		var c *cache
+
+		assert.NoError(t, c.record(actioncache.ActionKey{}, manifest.Manifest{Entries: map[string]key.Key{"a\\b": fileKey("x")}}))
+	})
+
+	t.Run("record remembers the key of the outputs for the action", func(t *testing.T) {
+		c := &cache{actions: actioncache.NewFiles(filepath.Join(t.TempDir(), "actions"))}
+		m := manifest.Manifest{Entries: map[string]key.Key{"a.txt": fileKey("alpha")}}
+		a := actioncache.ActionKey{1, 2, 3}
+
+		require.NoError(t, c.record(a, m))
+
+		got, err := c.actions.Get(a)
+		require.NoError(t, err)
+		want, err := m.Key()
+		require.NoError(t, err)
+		assert.Equal(t, want, got.Outputs)
+	})
+
+	t.Run("record reports outputs that have no key", func(t *testing.T) {
+		c := &cache{actions: actioncache.NewFiles(filepath.Join(t.TempDir(), "actions"))}
+		bad := manifest.Manifest{Entries: map[string]key.Key{`a\b`: fileKey("x")}}
+
+		err := c.record(actioncache.ActionKey{1}, bad)
+
+		assert.Error(t, err)
+		_, getErr := c.actions.Get(actioncache.ActionKey{1})
+		assert.ErrorIs(t, getErr, actioncache.ErrNotFound)
 	})
 
 	t.Run("keepOutputs puts the files and the manifest in the store", func(t *testing.T) {

@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -19,7 +20,25 @@ import (
 	. "github.com/instacart/go-testsetup/testsetup"
 
 	"github.com/instacart/cross-platform-research/tools/tijolo-build/internal/manifest"
+	"github.com/instacart/cross-platform-research/tools/tijolo-build/internal/store"
 )
+
+// records lists the files of the records of the action cache in cacheDir.
+func records(t *testing.T, cacheDir string) []string {
+	t.Helper()
+	var files []string
+	err := filepath.WalkDir(filepath.Join(cacheDir, "actions", "records"), func(path string, d fs.DirEntry, err error) error {
+		if err == nil && !d.IsDir() {
+			files = append(files, path)
+		}
+		return err
+	})
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	require.NoError(t, err)
+	return files
+}
 
 // inRunDir runs an exec target in a run directory of its own, removed afterwards.
 func inRunDir(ctx context.Context, o Options, t Target) error {
@@ -34,6 +53,7 @@ func inRunDirKey(ctx context.Context, o Options, t Target) (manifest.Manifest, e
 		return manifest.Manifest{}, err
 	}
 	defer func() { _ = rd.close() }()
+	rd.cache = openCache(o.CacheDir, o.Stderr, time.Now())
 	return runExec(ctx, o, rd, t)
 }
 
@@ -65,6 +85,80 @@ func TestExec(t *testing.T) {
 		require.NoError(t, err)
 		return string(data)
 	}
+
+	t.Run("with a cache the action is recorded once the outputs are in the store", func(t *testing.T) {
+		RunSetup(t)
+		writeProject(t, "a", "hello")
+		cacheDir := filepath.Join(t.TempDir(), "cache")
+
+		m, err := inRunDirKey(context.Background(), Options{Dir: dir(), TempDir: tempDir(), CacheDir: cacheDir, Env: env, Stdout: &stdout, Stderr: &stderr},
+			Target{Name: "t", Kind: "exec", Spec: &execSpec{Base: Base{Name: "t", Kind: "exec"}, Inputs: []string{"a"}, Command: "cp a b", Outputs: []string{"b"}}})
+
+		require.NoError(t, err)
+		mk, err := m.Key()
+		require.NoError(t, err)
+		files := records(t, cacheDir)
+		require.Len(t, files, 1)
+		data, err := os.ReadFile(files[0])
+		require.NoError(t, err)
+		assert.Contains(t, string(data), `"outputs":"`+mk.String()+`"`)
+		has, err := store.NewFiles(filepath.Join(cacheDir, "store")).Has(mk)
+		require.NoError(t, err)
+		assert.True(t, has, "the manifest the record names is in the store")
+	})
+
+	t.Run("the action has another record when its command, an input or the environment changes, and the same one when nothing does", func(t *testing.T) {
+		RunSetup(t)
+		writeProject(t, "a", "hello")
+		cacheDir := filepath.Join(t.TempDir(), "cache")
+		runWith := func(command string) {
+			t.Helper()
+			_, err := inRunDirKey(context.Background(), Options{Dir: dir(), TempDir: tempDir(), CacheDir: cacheDir, Env: env, Stdout: &stdout, Stderr: &stderr},
+				Target{Name: "t", Kind: "exec", Spec: &execSpec{Base: Base{Name: "t", Kind: "exec"}, Inputs: []string{"a"}, Command: command, Outputs: []string{"b"}}})
+			require.NoError(t, err)
+		}
+
+		runWith("cp a b")
+		runWith("cp a b")
+		assert.Len(t, records(t, cacheDir), 1, "the same action")
+
+		runWith("cp a b # changed")
+		assert.Len(t, records(t, cacheDir), 2, "another command")
+
+		writeProject(t, "a", "changed")
+		runWith("cp a b")
+		assert.Len(t, records(t, cacheDir), 3, "another input")
+
+		env = append(env, "EXTRA=1")
+		runWith("cp a b")
+		assert.Len(t, records(t, cacheDir), 4, "another environment")
+	})
+
+	t.Run("a record that cannot be written fails the target", func(t *testing.T) {
+		RunSetup(t)
+		writeProject(t, "a", "hello")
+		cacheDir := filepath.Join(t.TempDir(), "cache")
+		require.NoError(t, os.MkdirAll(cacheDir, 0o755))
+		require.NoError(t, os.WriteFile(filepath.Join(cacheDir, "actions"), []byte("x"), 0o644), "a file where the directory of the action cache should be")
+
+		err := inRunDir(context.Background(), Options{Dir: dir(), TempDir: tempDir(), CacheDir: cacheDir, Env: env, Stdout: &stdout, Stderr: &stderr},
+			Target{Name: "t", Kind: "exec", Spec: &execSpec{Base: Base{Name: "t", Kind: "exec"}, Inputs: []string{"a"}, Command: "cp a b", Outputs: []string{"b"}}})
+
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "target t: cannot record its action")
+	})
+
+	t.Run("a worktree that cannot be keyed fails the target before its command runs, with no cache too", func(t *testing.T) {
+		RunSetup(t)
+		writeProject(t, `a\b`, "x")
+
+		err := inRunDir(context.Background(), Options{Dir: dir(), TempDir: tempDir(), Env: env, Stdout: &stdout, Stderr: &stderr},
+			Target{Name: "t", Kind: "exec", Spec: &execSpec{Base: Base{Name: "t", Kind: "exec"}, Inputs: []string{`a\b`}, Command: "touch ran", Outputs: []string{"ran"}}})
+
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "target t: cannot make the key of its action")
+		assert.NoFileExists(t, filepath.Join(dir(), "tj-out", "t", "ran"))
+	})
 
 	t.Run("the command prints to the engine's streams, each line with the name of the target", func(t *testing.T) {
 		RunSetup(t)

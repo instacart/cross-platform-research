@@ -50,6 +50,14 @@ func runExec(ctx context.Context, o Options, rd *runDir, t Target) (manifest.Man
 		return manifest.Manifest{}, merrors.Wrap(err, merrors.WithMessagef("target %s: cannot copy its inputs", t.Name))
 	}
 
+	// The key of the action is made now, from the files the command will see. It
+	// is made with or without a cache: the cache will be mandatory, and a target
+	// should not run in one setup and fail in another.
+	action, err := actionKeyOf(worktree, t, spec, o.Env)
+	if err != nil {
+		return manifest.Manifest{}, merrors.Wrap(err, merrors.WithMessagef("target %s: cannot make the key of its action", t.Name))
+	}
+
 	cmd := exec.CommandContext(ctx, "/bin/sh", "-c", spec.Command)
 	cmd.Dir = worktree
 	cmd.Env = o.Env
@@ -84,6 +92,9 @@ func runExec(ctx context.Context, o Options, rd *runDir, t Target) (manifest.Man
 		m, err := extractOutputs(worktree, o.Dir, t.Name, spec.Outputs, rd.cache.keepOutputs)
 		if err != nil {
 			return manifest.Manifest{}, merrors.Wrap(err, merrors.WithMessagef("target %s: cannot collect its outputs", t.Name))
+		}
+		if err := rd.cache.record(action, m); err != nil {
+			return manifest.Manifest{}, merrors.Wrap(err, merrors.WithMessagef("target %s: cannot record its action", t.Name))
 		}
 		return m, nil
 	case errors.As(err, &exitErr):

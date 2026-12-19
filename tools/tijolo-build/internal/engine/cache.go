@@ -30,6 +30,8 @@ const tmpMinAge = time.Minute
 // targets that ran.
 type cache struct {
 	store store.Store
+	// actions remembers what each action produced, by the key of the action.
+	actions actioncache.ActionCache
 }
 
 // openCache opens the cache in dir (Options.CacheDir), and removes the leftovers
@@ -41,13 +43,14 @@ func openCache(dir string, stderr io.Writer, now time.Time) *cache {
 		return nil
 	}
 	files := store.NewFiles(filepath.Join(dir, "store"))
-	for _, tmp := range []string{files.TmpDir(), actioncache.NewFiles(filepath.Join(dir, "actions")).TmpDir()} {
+	actions := actioncache.NewFiles(filepath.Join(dir, "actions"))
+	for _, tmp := range []string{files.TmpDir(), actions.TmpDir()} {
 		_, err := tmputil.RemoveDead(tmp, now, tmpMinAge)
 		if err = removeDeadErrHook.Apply(err); err != nil {
 			fmt.Fprintf(stderr, "tj: cannot clean up %s: %v\n", tmp, err)
 		}
 	}
-	return &cache{store: files}
+	return &cache{store: files, actions: actions}
 }
 
 // keepOutputs puts the outputs of a target in the store: the files, which are in
@@ -85,4 +88,18 @@ func (c *cache) keepFile(file string, m manifest.Manifest, path string) error {
 	}
 	defer f.Close()
 	return merrors.Wrap(c.store.Put(m.Entries[path], f), merrors.WithMessagef("cannot keep %s", path))
+}
+
+// record remembers that the action a produced the outputs m. The outputs must be
+// in the store already (see keepOutputs), so that a record never names what is
+// not there. A nil cache records nothing.
+func (c *cache) record(a actioncache.ActionKey, m manifest.Manifest) error {
+	if c == nil {
+		return nil
+	}
+	k, err := m.Key()
+	if err != nil {
+		return merrors.Wrap(err)
+	}
+	return merrors.Wrap(c.actions.Put(a, actioncache.Result{Outputs: k}))
 }

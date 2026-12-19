@@ -185,11 +185,19 @@ is an error (exit code 1, after the target ran). `tj build` takes only whole tar
 in the cache directory of the user (`$XDG_CACHE_HOME`, or `~/.cache`, on Linux). Each file of the
 outputs is a blob named by the sha256 of its bytes and its mode (`blobs/<ab>/<hex>-<mode>`), and the
 manifest of the outputs, which lists the files and their keys, is a blob too, so the key printed by
-`tj resolve` is the key of that manifest. A file already in the cache is kept as it is. Nothing is
-read back from the cache yet, so every build still runs every target, and nothing is ever removed
-from it yet. The cache directory must be on a local file system (Windows and network file systems
-such as NFS are not supported yet). Without a home directory `tj` says so and runs without a cache.
-If the cache cannot be written, the target fails.
+`tj resolve` is the key of that manifest. A file already in the cache is kept as it is. After a
+target succeeds and its outputs are in the cache, `tj` also records the action under the key of the
+action (a sha256 of the kind of the target, its command, the paths it produces, the whole
+environment the command sees, and the files that were in its worktree when it started), in
+`actions/`, as the key of the manifest of its outputs. Nothing is read back from the cache yet, so
+every build still runs every target, and nothing is ever removed from it yet. The environment is
+part of the key as the command sees it, which is the environment of `tj`, so a variable that changes
+from one run to the next (a session id, say) makes a new action each time; an allow-list is for
+later. The key is made whether or not there is a cache, so a target that has an input file whose
+path a fileset cannot hold (a backslash, or bytes that are not UTF-8 in the name) fails, as one with
+such an output does. The cache directory must be on a local file system (Windows and network file
+systems such as NFS are not supported yet). Without a home directory `tj` says so and runs without a
+cache. If the cache cannot be written, the target fails.
 
 `tj list` prints a line for each target, in the order a full build runs them: `:name`, its kind,
 the targets it uses and the paths it produces. It reads the file and runs nothing.
