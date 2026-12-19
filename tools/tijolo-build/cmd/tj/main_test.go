@@ -3,8 +3,11 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"os"
+	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 
@@ -42,6 +45,33 @@ func TestTj(t *testing.T) {
 		assert.Same(t, os.Stdout, gotOptions.Stdout)
 		assert.Same(t, os.Stderr, gotOptions.Stderr)
 		assert.Equal(t, []int{0}, exitCodes)
+	})
+
+	t.Run("the cache is in the cache directory of the user", func(t *testing.T) {
+		RunSetup(t)
+		t.Setenv("XDG_CACHE_HOME", t.TempDir())
+		userCache, err := os.UserCacheDir() // where it is depends on the system
+		require.NoError(t, err)
+
+		main()
+
+		require.NotNil(t, gotOptions)
+		assert.Equal(t, filepath.Join(userCache, "tijolo-build"), gotOptions.CacheDir)
+	})
+
+	t.Run("without a cache directory it runs without a cache and says so", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("the cache directory does not come from the home directory there")
+		}
+		RunSetup(t)
+		t.Setenv("XDG_CACHE_HOME", "")
+		t.Setenv("HOME", "")
+		var out bytes.Buffer
+
+		got := cacheDir(&out)
+
+		assert.Empty(t, got)
+		assert.Contains(t, out.String(), "tj: running without a cache:")
 	})
 
 	t.Run("passes a failing exit code of the engine to the process", func(t *testing.T) {

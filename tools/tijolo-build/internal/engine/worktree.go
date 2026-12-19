@@ -74,6 +74,8 @@ type runDir struct {
 	keep   bool
 	// actions counts the actions made so far; the next one is numbered after it.
 	actions int
+	// cache is where the outputs of the targets are kept; nil when there is none.
+	cache *cache
 }
 
 // ensureUserDir makes (when it is not there) and checks <temp>/tj-<uid>, the
@@ -263,10 +265,14 @@ func copyOutputsOf(projectDir, worktree, name string) error {
 // a person who edits it, does not change it); another process of the same user
 // could still write into the staging directory before it is moved. A target
 // without outputs has the key of the empty fileset.
-func extractOutputs(worktree, projectDir, target string, outputs []string) (manifest.Manifest, error) {
+func extractOutputs(worktree, projectDir, target string, outputs []string, keep func(dir string, m manifest.Manifest) error) (manifest.Manifest, error) {
 	outRoot := filepath.Join(projectDir, outDir)
 	dst := filepath.Join(outRoot, target)
 	if len(outputs) == 0 {
+		// Kept before the old outputs are removed, like for any other target: a failing keep leaves them.
+		if err := keepOutputsOf(keep, "", manifest.Manifest{}); err != nil {
+			return manifest.Manifest{}, err
+		}
 		if err := os.RemoveAll(dst); err != nil {
 			return manifest.Manifest{}, merrors.Wrap(err)
 		}
@@ -305,6 +311,9 @@ func extractOutputs(worktree, projectDir, target string, outputs []string) (mani
 	if err != nil {
 		return manifest.Manifest{}, err
 	}
+	if err := keepOutputsOf(keep, staging, m); err != nil {
+		return manifest.Manifest{}, err
+	}
 	// Everything is collected: from here on the new outputs replace the old ones.
 	if err := os.RemoveAll(dst); err != nil {
 		return manifest.Manifest{}, merrors.Wrap(err)
@@ -313,6 +322,16 @@ func extractOutputs(worktree, projectDir, target string, outputs []string) (mani
 		return manifest.Manifest{}, merrors.Wrap(err)
 	}
 	return m, nil
+}
+
+// keepOutputsOf calls keep, when there is one, with the collected outputs: the
+// directory they are in (staging, before they are moved into tj-out) and their
+// manifest.
+func keepOutputsOf(keep func(dir string, m manifest.Manifest) error, dir string, m manifest.Manifest) error {
+	if keep == nil {
+		return nil
+	}
+	return keep(dir, m)
 }
 
 // manifestOfDir is the manifest of the files under dir, with their paths relative

@@ -179,5 +179,17 @@ in `tj-out/app`: `d:100644:<sha256>` for a plain file and `d:100755:<sha256>` fo
 (the key of the bytes, as in the manifest of the outputs). A path that is not a file of the outputs
 is an error (exit code 1, after the target ran). `tj build` takes only whole targets.
 
+## Cache
+
+`tj` keeps the content of the outputs of every target it runs in a cache directory, `tijolo-build`
+in the cache directory of the user (`$XDG_CACHE_HOME`, or `~/.cache`, on Linux). Each file of the
+outputs is a blob named by the sha256 of its bytes and its mode (`blobs/<ab>/<hex>-<mode>`), and the
+manifest of the outputs, which lists the files and their keys, is a blob too, so the key printed by
+`tj resolve` is the key of that manifest. A file already in the cache is kept as it is. Nothing is
+read back from the cache yet, so every build still runs every target, and nothing is ever removed
+from it yet. The cache directory must be on a local file system (Windows and network file systems
+such as NFS are not supported yet). Without a home directory `tj` says so and runs without a cache.
+If the cache cannot be written, the target fails.
+
 `tj list` prints a line for each target, in the order a full build runs them: `:name`, its kind,
 the targets it uses and the paths it produces. It reads the file and runs nothing.

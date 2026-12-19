@@ -21,6 +21,7 @@ import (
 
 	"github.com/instacart/cross-platform-research/tools/tijolo-build/internal/key"
 	"github.com/instacart/cross-platform-research/tools/tijolo-build/internal/manifest"
+	"github.com/instacart/cross-platform-research/tools/tijolo-build/internal/store"
 )
 
 func TestRun(t *testing.T) {
@@ -196,6 +197,57 @@ func TestRun(t *testing.T) {
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "target t: cannot make the key of its outputs")
 		assert.Empty(t, out.String())
+	})
+
+	t.Run("with a cache directory the outputs of a target are kept in the store", func(t *testing.T) {
+		RunSetup(t)
+		write(t, "a", "hello")
+		write(t, "tijolo-build.yml", `targets:
+  - {name: app, kind: exec, inputs: [a], command: "mkdir d && cp a d/f && cp a g && chmod +x g", outputs: [d, g]}
+  - {name: none, kind: exec, command: "true"}
+`)
+		cacheDir := filepath.Join(t.TempDir(), "cache")
+		hello := fileKey("hello")
+		exec := hello
+		exec.Mode = key.Exec
+		runWithCache := func() Result {
+			return Run(context.Background(), Options{Dir: dir(), Args: args, TempDir: tempDir(), CacheDir: cacheDir, Env: env, Stdout: &stdout, Stderr: &stderr})
+		}
+
+		require.Equal(t, 0, runWithCache().ExitCode, "stderr: %q", stderr.String())
+
+		s := store.NewFiles(filepath.Join(cacheDir, "store"))
+		for _, k := range []key.Key{hello, exec} {
+			has, err := s.Has(k)
+			require.NoError(t, err)
+			assert.True(t, has, k.String())
+		}
+		for name, entries := range map[string]map[string]key.Key{
+			"app":  {"d/f": hello, "g": exec},
+			"none": {},
+		} {
+			mk, err := manifest.Manifest{Entries: entries}.Key()
+			require.NoError(t, err)
+			has, err := s.Has(mk)
+			require.NoError(t, err)
+			assert.True(t, has, "the manifest of "+name)
+		}
+	})
+
+	t.Run("a cache directory that cannot be used fails the target that needs it", func(t *testing.T) {
+		RunSetup(t)
+		write(t, "a", "hello")
+		write(t, "tijolo-build.yml", `targets:
+  - {name: app, kind: exec, inputs: [a], command: "cp a b", outputs: [b]}
+`)
+		blocker := filepath.Join(t.TempDir(), "file")
+		require.NoError(t, os.WriteFile(blocker, []byte("x"), 0o644))
+
+		res := Run(context.Background(), Options{Dir: dir(), TempDir: tempDir(), CacheDir: filepath.Join(blocker, "cache"), Env: env, Stdout: &stdout, Stderr: &stderr})
+
+		assert.Equal(t, 1, res.ExitCode)
+		assert.Contains(t, stderr.String(), "target app: cannot collect its outputs")
+		assert.NoFileExists(t, filepath.Join(dir(), "tj-out", "app", "b"), "the outputs were not moved into tj-out")
 	})
 
 	t.Run("resolve of a target that fails prints no key and exits with 1", func(t *testing.T) {

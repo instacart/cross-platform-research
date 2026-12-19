@@ -9,6 +9,7 @@ import (
 	"io"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/instacart/go-merrors/merrors"
 
@@ -26,6 +27,9 @@ type Options struct {
 	// TempDir is the directory under which the engine makes the temporary
 	// directories its actions run in (tj-<random>/worktree). It is required.
 	TempDir string
+	// CacheDir is the directory of the cache, where the outputs of the targets
+	// are kept between runs. Empty means no cache: nothing is kept.
+	CacheDir string
 	// Env is the environment of the commands the engine runs, as a list of
 	// "KEY=value" strings. A nil Env means an empty environment: nothing is
 	// inherited from the process.
@@ -77,6 +81,7 @@ func Run(ctx context.Context, o Options) Result {
 	if err != nil {
 		return fail(o, err)
 	}
+	rd.cache = openCache(o.CacheDir, o.Stderr, time.Now())
 	res := Result{}
 	runOptions := o
 	if cmd.name == "resolve" {

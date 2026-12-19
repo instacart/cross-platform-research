@@ -81,7 +81,7 @@ func runExec(ctx context.Context, o Options, rd *runDir, t Target) (manifest.Man
 	var exitErr *exec.ExitError
 	switch {
 	case err == nil:
-		m, err := extractOutputs(worktree, o.Dir, t.Name, spec.Outputs)
+		m, err := extractOutputs(worktree, o.Dir, t.Name, spec.Outputs, rd.cache.keepOutputs)
 		if err != nil {
 			return manifest.Manifest{}, merrors.Wrap(err, merrors.WithMessagef("target %s: cannot collect its outputs", t.Name))
 		}
