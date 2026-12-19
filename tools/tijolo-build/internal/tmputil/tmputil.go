@@ -1,17 +1,24 @@
-// Package tmputil writes a file that has to appear all at once.
+// Package tmputil writes a file that has to appear all at once, and cleans up
+// after the writers that were killed.
 //
 // A writer writes the bytes in a temporary file and then moves it to its name
 // (Write). The writer holds a lock on the file from the moment it is made until
 // it has been moved or given up, and the kernel releases the lock when the
 // process ends, however it ends. So a file in the temporary directory that nobody
 // holds a lock on belongs to a writer that is gone, or to one that has only just
-// made it (Write makes the file again if it is removed before it is locked).
+// made it (Write makes the file again if it is removed before it is locked), and
+// RemoveDead removes the first kind: no process ids to check, and no age to guess
+// (a minimum age only keeps the cleaner away from a file that was just made and
+// not locked yet).
 //
 // The lock is an flock on the open file, so it works between the processes of one
-// machine (and the containers that share the directory and the kernel), and the
-// file system of the directory must support it: Write fails, and says why, when
-// it does not. On systems without flock (Windows) Write returns an error that
-// says it is not supported yet.
+// machine (and the containers that share the directory and the kernel). The
+// directory must be on a local file system that supports flock (network file
+// systems such as NFS are not supported): Write fails, and says why, when locking
+// is not supported, and so does RemoveDead when it has a file to lock (an empty
+// directory tells nothing about it). On systems without flock (Windows), Write
+// returns an error that says it is not supported yet, and so does RemoveDead
+// when it has a file to lock.
 package tmputil
 
 import (
@@ -24,8 +31,9 @@ import (
 
 // Hooks that let tests make steps fail, or do what another process could do.
 var (
-	syncErrHook = testhooks.NewErrHook()
-	lockErrHook = testhooks.NewErrHook()
+	syncErrHook    = testhooks.NewErrHook()
+	lockErrHook    = testhooks.NewErrHook()
+	tryLockErrHook = testhooks.NewErrHook()
 	// afterCreateHook is called with the name of a temporary file when it has
 	// been made, before it is locked: the moment a cleaner could take it.
 	afterCreateHook = testhooks.NewValueHook[func(name string)]()

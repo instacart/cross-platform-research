@@ -15,7 +15,7 @@ import (
 // anything else is (for example a file system that cannot lock). It does not wait,
 // so it is not interrupted by a signal.
 func tryLock(f *os.File) (bool, error) {
-	err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+	err := tryLockErrHook.Apply(syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB))
 	switch {
 	case err == nil:
 		return true, nil
