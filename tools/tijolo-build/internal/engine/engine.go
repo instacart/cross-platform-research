@@ -82,6 +82,7 @@ func Run(ctx context.Context, o Options) Result {
 		return fail(o, err)
 	}
 	rd.cache = openCache(o.CacheDir, o.Stderr, time.Now())
+	cleanStaging(o.Dir, o.Stderr, time.Now())
 	res := Result{}
 	runOptions := o
 	if cmd.name == "resolve" {

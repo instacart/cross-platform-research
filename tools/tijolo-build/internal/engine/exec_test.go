@@ -410,7 +410,10 @@ func TestExec(t *testing.T) {
 		assert.Equal(t, "*\n", string(got))
 		entries, err := os.ReadDir(filepath.Join(dir(), "tj-out"))
 		require.NoError(t, err)
-		assert.Len(t, entries, 1, "only the ignore file: no staging directory is left")
+		assert.Len(t, entries, 2, "the ignore file and the directory of the staging directories")
+		left, err := os.ReadDir(filepath.Join(dir(), "tj-out", ".tmp"))
+		require.NoError(t, err)
+		assert.Empty(t, left, "no staging directory and no lock file is left")
 	})
 
 	t.Run("a run replaces what an earlier run left in tj-out", func(t *testing.T) {
@@ -548,7 +551,10 @@ func TestExec(t *testing.T) {
 		for _, e := range entries {
 			names = append(names, e.Name())
 		}
-		assert.ElementsMatch(t, []string{".gitignore", "t"}, names, "no staging directory is left")
+		assert.ElementsMatch(t, []string{".gitignore", ".tmp", "t"}, names)
+		left, err := os.ReadDir(filepath.Join(dir(), "tj-out", ".tmp"))
+		require.NoError(t, err)
+		assert.Empty(t, left, "no staging directory and no lock file is left")
 	})
 
 	t.Run("symlinks are rejected, also as the declared path itself and on the way to it", func(t *testing.T) {

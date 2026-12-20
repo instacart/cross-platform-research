@@ -66,7 +66,7 @@ func runExec(ctx context.Context, o Options, rd *runDir, t Target) (manifest.Man
 		return manifest.Manifest{}, merrors.Wrap(err, merrors.WithMessagef("target %s: cannot look up its action", t.Name))
 	}
 	if hit {
-		err := rd.cache.restoreTarget(o.Dir, t.Name, len(spec.Outputs) > 0, m)
+		err := rd.cache.restoreTarget(ctx, o.Stderr, o.Dir, t.Name, len(spec.Outputs) > 0, m)
 		if err == nil {
 			return m, nil
 		}
@@ -106,7 +106,7 @@ func runExec(ctx context.Context, o Options, rd *runDir, t Target) (manifest.Man
 	var exitErr *exec.ExitError
 	switch {
 	case err == nil:
-		m, err := extractOutputs(worktree, o.Dir, t.Name, spec.Outputs, rd.cache.keepOutputs)
+		m, err := extractOutputs(ctx, o.Stderr, worktree, o.Dir, t.Name, spec.Outputs, rd.cache.keepOutputs)
 		if err != nil {
 			return manifest.Manifest{}, merrors.Wrap(err, merrors.WithMessagef("target %s: cannot collect its outputs", t.Name))
 		}

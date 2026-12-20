@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -232,6 +233,22 @@ func TestRun(t *testing.T) {
 			require.NoError(t, err)
 			assert.True(t, has, "the manifest of "+name)
 		}
+	})
+
+	t.Run("a build removes the staging directories that killed processes left, and their lock files", func(t *testing.T) {
+		RunSetup(t)
+		write(t, "tijolo-build.yml", "targets:\n  - {name: app, kind: exec, command: \"true\"}\n")
+		require.NoError(t, os.MkdirAll(filepath.Join(dir(), "tj-out", ".tmp", "dead.d"), 0o755))
+		write(t, "tj-out/.tmp/dead", "")
+		write(t, "tj-out/.tmp/dead.d/x", "x")
+		old := time.Now().Add(-time.Hour)
+		require.NoError(t, os.Chtimes(filepath.Join(dir(), "tj-out", ".tmp", "dead"), old, old))
+
+		res := Run(context.Background(), Options{Dir: dir(), TempDir: tempDir(), Env: env, Stdout: &stdout, Stderr: &stderr})
+
+		assert.Equal(t, 0, res.ExitCode, stderr.String())
+		assert.NoFileExists(t, filepath.Join(dir(), "tj-out", ".tmp", "dead"))
+		assert.NoDirExists(t, filepath.Join(dir(), "tj-out", ".tmp", "dead.d"))
 	})
 
 	t.Run("a cache directory that cannot be used fails the target that needs it", func(t *testing.T) {

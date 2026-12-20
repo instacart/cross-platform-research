@@ -81,6 +81,14 @@ on their outputs: each has its own worktree and its own `tj-out/<target>/`. Syml
 supported yet, and the outputs of a target are used through `:name`, not through a path
 (`inputs` cannot be under `tj-out`).
 
+The outputs are put together in `tj-out/.tmp/<target>.d` and then renamed to `tj-out/<target>`, with
+a lock on `tj-out/.tmp/<target>` held meanwhile, so that two `tj` processes that build the same
+target take turns (a `tj` that is interrupted while it waits stops). What a killed `tj` leaves in
+`tj-out/.tmp` is removed by a later build (once it is a minute old), and a build that waits for a
+lock says so on stderr. This needs a file system with file locks (`flock`) for the project
+directory: on one without them (some network file systems, and Windows for now) building a target
+that has outputs fails, and says so.
+
 A target can use the outputs of another one: an input written `:name` is all the outputs of
 the target `name`, and they appear in the worktree at their own relative paths. `tj` runs the
 targets in the order of the file, each one preceded by the targets it uses (taken in the order

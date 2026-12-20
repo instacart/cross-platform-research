@@ -24,7 +24,7 @@ func TestWriteNamed(t *testing.T) {
 		dir := t.TempDir()
 		var inWrite, inPromote string
 
-		err := WriteNamed(ctx, dir, "app", poll, func(w io.Writer) error {
+		err := WriteNamed(ctx, dir, "app", poll, nil, func(w io.Writer) error {
 			inWrite = w.(*os.File).Name()
 			return nil
 		}, func(name string) error {
@@ -41,7 +41,7 @@ func TestWriteNamed(t *testing.T) {
 	t.Run("the directory is made when it is not there", func(t *testing.T) {
 		dir := filepath.Join(t.TempDir(), "a", "b")
 
-		err := WriteNamed(ctx, dir, "app", poll, writeString("x"), func(string) error { return nil })
+		err := WriteNamed(ctx, dir, "app", poll, nil, writeString("x"), func(string) error { return nil })
 
 		require.NoError(t, err)
 		assert.DirExists(t, dir)
@@ -56,7 +56,7 @@ func TestWriteNamed(t *testing.T) {
 		order := make(chan string, 4)
 		first := make(chan error, 1)
 		go func() {
-			first <- WriteNamed(ctx, dir, "app", poll, func(io.Writer) error {
+			first <- WriteNamed(ctx, dir, "app", poll, nil, func(io.Writer) error {
 				order <- "first in"
 				close(inside)
 				<-release
@@ -67,7 +67,7 @@ func TestWriteNamed(t *testing.T) {
 		<-inside
 		second := make(chan error, 1)
 		go func() {
-			second <- WriteNamed(ctx, dir, "app", poll, func(io.Writer) error {
+			second <- WriteNamed(ctx, dir, "app", poll, nil, func(io.Writer) error {
 				order <- "second in"
 				return nil
 			}, func(string) error { return nil })
@@ -96,9 +96,12 @@ func TestWriteNamed(t *testing.T) {
 		timeout, cancel := context.WithTimeout(ctx, 5*poll)
 		defer cancel()
 
-		err = WriteNamed(timeout, dir, "app", poll, func(io.Writer) error { called = true; return nil }, func(string) error { return nil })
+		waits := 0
+
+		err = WriteNamed(timeout, dir, "app", poll, func() { waits++ }, func(io.Writer) error { called = true; return nil }, func(string) error { return nil })
 
 		require.Error(t, err)
+		assert.Equal(t, 1, waits, "waiting is called once, however many times it tries again")
 		assert.ErrorIs(t, err, context.DeadlineExceeded)
 		assert.ErrorContains(t, err, "gave up waiting for the lock on")
 		assert.ErrorContains(t, err, filepath.Join(dir, "app"))
@@ -117,7 +120,7 @@ func TestWriteNamed(t *testing.T) {
 		}).SetupInTest(t)
 		promoted := 0
 
-		err := WriteNamed(ctx, dir, "app", poll, writeString("x"), func(string) error { promoted++; return nil })
+		err := WriteNamed(ctx, dir, "app", poll, nil, writeString("x"), func(string) error { promoted++; return nil })
 
 		require.NoError(t, err)
 		assert.Equal(t, 2, calls)
@@ -128,7 +131,7 @@ func TestWriteNamed(t *testing.T) {
 	t.Run("a directory that cannot be made, or a file that cannot be created, is an error", func(t *testing.T) {
 		parent := t.TempDir()
 		require.NoError(t, os.WriteFile(filepath.Join(parent, "file"), []byte("x"), 0o644))
-		require.Error(t, WriteNamed(ctx, filepath.Join(parent, "file", "sub"), "app", poll, writeString("x"), func(string) error { return nil }), "under a file")
+		require.Error(t, WriteNamed(ctx, filepath.Join(parent, "file", "sub"), "app", poll, nil, writeString("x"), func(string) error { return nil }), "under a file")
 
 		dir := filepath.Join(t.TempDir(), "tmp")
 		require.NoError(t, os.MkdirAll(dir, 0o755))
@@ -138,13 +141,13 @@ func TestWriteNamed(t *testing.T) {
 			f.Close()
 			t.Skip("this user can write to a read-only directory")
 		}
-		require.Error(t, WriteNamed(ctx, dir, "app", poll, writeString("x"), func(string) error { return nil }), "a read-only directory")
+		require.Error(t, WriteNamed(ctx, dir, "app", poll, nil, writeString("x"), func(string) error { return nil }), "a read-only directory")
 	})
 
 	t.Run("a name that is not a plain file name is an error, and nothing is made", func(t *testing.T) {
 		dir := t.TempDir()
 		for _, name := range []string{"", ".", "..", "a/b", "../x", "/abs"} {
-			err := WriteNamed(ctx, dir, name, poll, writeString("x"), func(string) error { return nil })
+			err := WriteNamed(ctx, dir, name, poll, nil, writeString("x"), func(string) error { return nil })
 
 			require.Error(t, err, name)
 			assert.ErrorContains(t, err, "is not a plain file name", name)
@@ -156,7 +159,7 @@ func TestWriteNamed(t *testing.T) {
 		dir := t.TempDir()
 		tryLockErrHook.WithError(syscall.ENOLCK).SetupInTest(t)
 
-		err := WriteNamed(ctx, dir, "app", poll, writeString("x"), func(string) error { return nil })
+		err := WriteNamed(ctx, dir, "app", poll, nil, writeString("x"), func(string) error { return nil })
 
 		require.Error(t, err)
 		assert.ErrorIs(t, err, syscall.ENOLCK)
@@ -168,7 +171,7 @@ func TestWriteNamed(t *testing.T) {
 		dir := t.TempDir()
 		tryLockErrHook.WithError(syscall.EOPNOTSUPP).SetupInTest(t)
 
-		err := WriteNamed(ctx, dir, "app", poll, writeString("x"), func(string) error { return nil })
+		err := WriteNamed(ctx, dir, "app", poll, nil, writeString("x"), func(string) error { return nil })
 
 		require.Error(t, err)
 		assert.ErrorIs(t, err, errUnsupported)
@@ -180,7 +183,7 @@ func TestWriteNamed(t *testing.T) {
 		require.NoError(t, os.WriteFile(filepath.Join(dir, "app"), []byte("left over"), 0o644))
 		var got []byte
 
-		err := WriteNamed(ctx, dir, "app", poll, func(w io.Writer) error {
+		err := WriteNamed(ctx, dir, "app", poll, nil, func(w io.Writer) error {
 			var err error
 			got, err = io.ReadAll(w.(*os.File))
 			return err
@@ -199,7 +202,7 @@ func TestWriteNamed(t *testing.T) {
 		require.NoError(t, os.Mkdir(filepath.Join(dir, "adir"), 0o755))
 
 		for _, name := range []string{"link", "adir"} {
-			err := WriteNamed(ctx, dir, name, poll, writeString("y"), func(string) error { return nil })
+			err := WriteNamed(ctx, dir, name, poll, nil, writeString("y"), func(string) error { return nil })
 
 			require.Error(t, err, name)
 			assert.ErrorContains(t, err, "is not a regular file", name)
@@ -222,7 +225,7 @@ func TestWriteNamed(t *testing.T) {
 			_ = os.Mkdir(path, 0o755) // the holder is gone, and something else took the name
 		}()
 
-		err = WriteNamed(ctx, dir, "app", poll, writeString("x"), func(string) error { return nil })
+		err = WriteNamed(ctx, dir, "app", poll, nil, writeString("x"), func(string) error { return nil })
 
 		require.Error(t, err)
 		assert.ErrorContains(t, err, "is not a regular file")
@@ -230,13 +233,13 @@ func TestWriteNamed(t *testing.T) {
 
 	t.Run("a polling interval that is not positive is an error", func(t *testing.T) {
 		for _, d := range []time.Duration{0, -time.Second} {
-			err := WriteNamed(ctx, t.TempDir(), "app", d, writeString("x"), func(string) error { return nil })
+			err := WriteNamed(ctx, t.TempDir(), "app", d, nil, writeString("x"), func(string) error { return nil })
 
 			require.Error(t, err, d)
 			assert.ErrorContains(t, err, "polling interval must be positive", d)
 		}
 		dir := filepath.Join(t.TempDir(), "never made")
-		err := WriteNamed(ctx, dir, "app", 0, writeString("x"), func(string) error { return nil })
+		err := WriteNamed(ctx, dir, "app", 0, nil, writeString("x"), func(string) error { return nil })
 		require.Error(t, err)
 		assert.ErrorContains(t, err, "polling interval must be positive")
 		assert.NoDirExists(t, dir)

@@ -50,7 +50,7 @@ func TestUnsupported(t *testing.T) {
 	t.Run("WriteNamed says it is not supported yet, and leaves nothing", func(t *testing.T) {
 		dir := t.TempDir()
 
-		err := WriteNamed(context.Background(), dir, "app", time.Millisecond, func(io.Writer) error { return nil }, func(string) error { return nil })
+		err := WriteNamed(context.Background(), dir, "app", time.Millisecond, nil, func(io.Writer) error { return nil }, func(string) error { return nil })
 
 		require.Error(t, err)
 		assert.ErrorIs(t, err, errUnsupported)

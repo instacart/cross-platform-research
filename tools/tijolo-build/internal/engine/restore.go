@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"context"
 	"errors"
 	"io"
 	"os"
@@ -75,13 +76,16 @@ func (c *cache) readManifest(k key.Key) (manifest.Manifest, error) {
 // It stops at the first error and does not undo what it wrote: after an error
 // some of the files may be in dir, so the caller discards dir. The cache must not
 // be nil (a caller has one after a hit from lookup).
-func (c *cache) restoreOutputs(dir string, m manifest.Manifest) error {
+func (c *cache) restoreOutputs(ctx context.Context, dir string, m manifest.Manifest) error {
 	paths := make([]string, 0, len(m.Entries))
 	for path := range m.Entries {
 		paths = append(paths, path)
 	}
 	sort.Strings(paths)
 	for _, path := range paths {
+		if err := ctx.Err(); err != nil {
+			return merrors.Wrap(err)
+		}
 		if err := c.restoreFile(filepath.Join(dir, filepath.FromSlash(path)), m.Entries[path]); err != nil {
 			return merrors.Wrap(err, merrors.WithMessagef("cannot restore %s", path))
 		}
@@ -109,21 +113,14 @@ func (c *cache) restoreFile(name string, k key.Key) error {
 // restoreTarget makes tj-out/<target> in projectDir hold the outputs m, as it
 // does after the target ran. declared says whether the target declares outputs:
 // one that does not has no tj-out/<target>. The files are put together in a
-// staging directory first, so the old outputs stay when a file cannot be
-// restored; a file gone from the store gives an error that matches
+// staging directory first (see withStaging), so the old outputs stay when a file
+// cannot be restored; a file gone from the store gives an error that matches
 // store.ErrNotFound. The cache must not be nil.
-func (c *cache) restoreTarget(projectDir, target string, declared bool, m manifest.Manifest) error {
-	dst := filepath.Join(projectDir, outDir, target)
+func (c *cache) restoreTarget(ctx context.Context, stderr io.Writer, projectDir, target string, declared bool, m manifest.Manifest) error {
 	if !declared {
-		return merrors.Wrap(os.RemoveAll(dst))
+		return merrors.Wrap(os.RemoveAll(filepath.Join(projectDir, outDir, target)))
 	}
-	staging, err := newStaging(projectDir, target)
-	if err != nil {
-		return err
-	}
-	defer os.RemoveAll(staging)
-	if err := c.restoreOutputs(staging, m); err != nil {
-		return err
-	}
-	return replaceOutputs(staging, dst)
+	return withStaging(ctx, stderr, projectDir, target, func(staging string) error {
+		return c.restoreOutputs(ctx, staging, m)
+	})
 }

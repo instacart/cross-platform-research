@@ -2,6 +2,7 @@ package engine
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"errors"
 	"io"
@@ -242,7 +243,7 @@ func TestRestore(t *testing.T) {
 		RunSetup(t)
 		dir := filepath.Join(t.TempDir(), "out")
 
-		require.NoError(t, c().restoreOutputs(dir, m()))
+		require.NoError(t, c().restoreOutputs(context.Background(), dir, m()))
 
 		data, err := os.ReadFile(filepath.Join(dir, "a.txt"))
 		require.NoError(t, err)
@@ -259,7 +260,7 @@ func TestRestore(t *testing.T) {
 		RunSetup(t)
 		dir := filepath.Join(t.TempDir(), "out")
 
-		require.NoError(t, c().restoreOutputs(dir, manifest.Manifest{}))
+		require.NoError(t, c().restoreOutputs(context.Background(), dir, manifest.Manifest{}))
 
 		assert.NoDirExists(t, dir)
 	})
@@ -271,7 +272,7 @@ func TestRestore(t *testing.T) {
 		})
 		RunSetup(t)
 
-		err := c().restoreOutputs(filepath.Join(t.TempDir(), "out"), m())
+		err := c().restoreOutputs(context.Background(), filepath.Join(t.TempDir(), "out"), m())
 
 		assert.ErrorIs(t, err, store.ErrNotFound)
 		assert.ErrorContains(t, err, "cannot restore bin/tool")
@@ -282,7 +283,7 @@ func TestRestore(t *testing.T) {
 		dir := t.TempDir()
 		require.NoError(t, os.WriteFile(filepath.Join(dir, "a.txt"), []byte("mine"), 0o644))
 
-		err := c().restoreOutputs(dir, m())
+		err := c().restoreOutputs(context.Background(), dir, m())
 
 		assert.ErrorIs(t, err, fs.ErrExist)
 		assert.ErrorContains(t, err, "cannot restore a.txt")
@@ -296,7 +297,7 @@ func TestRestore(t *testing.T) {
 		dir := t.TempDir()
 		require.NoError(t, os.WriteFile(filepath.Join(dir, "bin"), []byte("a file where a directory goes"), 0o644))
 
-		err := c().restoreOutputs(dir, m())
+		err := c().restoreOutputs(context.Background(), dir, m())
 
 		assert.ErrorContains(t, err, "cannot restore bin/tool")
 	})
@@ -307,18 +308,16 @@ func TestRestore(t *testing.T) {
 		require.NoError(t, os.MkdirAll(filepath.Join(project, "tj-out", "t"), 0o755))
 		require.NoError(t, os.WriteFile(filepath.Join(project, "tj-out", "t", "old"), []byte("old"), 0o644))
 
-		err := c().restoreTarget(project, "t", true, m())
+		err := c().restoreTarget(context.Background(), io.Discard, project, "t", true, m())
 
 		require.NoError(t, err)
 		data, err := os.ReadFile(filepath.Join(project, "tj-out", "t", "bin", "tool"))
 		require.NoError(t, err)
 		assert.Equal(t, "#!/bin/sh\n", string(data))
 		assert.NoFileExists(t, filepath.Join(project, "tj-out", "t", "old"))
-		entries, err := os.ReadDir(filepath.Join(project, "tj-out"))
+		left, err := os.ReadDir(filepath.Join(project, "tj-out", ".tmp"))
 		require.NoError(t, err)
-		for _, e := range entries {
-			assert.NotContains(t, e.Name(), ".t-", "the staging directory is gone")
-		}
+		assert.Empty(t, left, "the staging directory and the lock file are gone")
 	})
 
 	t.Run("restoreTarget of a target with no declared outputs leaves no tj-out directory for it", func(t *testing.T) {
@@ -326,7 +325,7 @@ func TestRestore(t *testing.T) {
 		project := t.TempDir()
 		require.NoError(t, os.MkdirAll(filepath.Join(project, "tj-out", "t"), 0o755))
 
-		err := c().restoreTarget(project, "t", false, manifest.Manifest{})
+		err := c().restoreTarget(context.Background(), io.Discard, project, "t", false, manifest.Manifest{})
 
 		require.NoError(t, err)
 		assert.NoDirExists(t, filepath.Join(project, "tj-out", "t"))
@@ -341,13 +340,13 @@ func TestRestore(t *testing.T) {
 		require.NoError(t, os.MkdirAll(filepath.Join(project, "tj-out", "t"), 0o755))
 		require.NoError(t, os.WriteFile(filepath.Join(project, "tj-out", "t", "old"), []byte("old"), 0o644))
 
-		err := c().restoreTarget(project, "t", true, m())
+		err := c().restoreTarget(context.Background(), io.Discard, project, "t", true, m())
 
 		require.ErrorIs(t, err, store.ErrNotFound)
 		assert.FileExists(t, filepath.Join(project, "tj-out", "t", "old"))
-		entries, err := os.ReadDir(filepath.Join(project, "tj-out"))
+		left, err := os.ReadDir(filepath.Join(project, "tj-out", ".tmp"))
 		require.NoError(t, err)
-		assert.Len(t, entries, 2, "tj-out holds t and the ignore file, and no staging directory")
+		assert.Empty(t, left, "no staging directory and no lock file is left")
 	})
 
 	t.Run("restoreTarget reports a tj-out it cannot make", func(t *testing.T) {
@@ -355,8 +354,22 @@ func TestRestore(t *testing.T) {
 		project := t.TempDir()
 		require.NoError(t, os.WriteFile(filepath.Join(project, "tj-out"), []byte("x"), 0o644))
 
-		err := c().restoreTarget(project, "t", true, m())
+		err := c().restoreTarget(context.Background(), io.Discard, project, "t", true, m())
 
 		require.Error(t, err)
+	})
+
+	t.Run("restoreOutputs stops when the context is done, and writes nothing more", func(t *testing.T) {
+		RunSetup(t)
+		dir := t.TempDir()
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+
+		err := c().restoreOutputs(ctx, dir, m())
+
+		require.ErrorIs(t, err, context.Canceled)
+		entries, readErr := os.ReadDir(dir)
+		require.NoError(t, readErr)
+		assert.Empty(t, entries)
 	})
 }

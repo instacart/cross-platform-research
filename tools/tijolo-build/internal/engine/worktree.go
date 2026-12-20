@@ -1,8 +1,10 @@
 package engine
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"os"
@@ -16,6 +18,7 @@ import (
 
 	"github.com/instacart/cross-platform-research/tools/tijolo-build/internal/fskey"
 	"github.com/instacart/cross-platform-research/tools/tijolo-build/internal/manifest"
+	"github.com/instacart/cross-platform-research/tools/tijolo-build/internal/tmputil"
 )
 
 // Hooks that let tests make file operations fail where permissions cannot.
@@ -30,8 +33,8 @@ var (
 	mkRunsDirErrHook    = testhooks.NewErrHook()
 	statUserDirErrHook  = testhooks.NewErrHook()
 	mkRunDirErrHook     = testhooks.NewErrHook()
-	stagingChmodErrHook = testhooks.NewErrHook()
 	renameErrHook       = testhooks.NewErrHook()
+	stagingMkdirErrHook = testhooks.NewErrHook()
 	ignoreWriteErrHook  = testhooks.NewErrHook()
 	copyInfoErrHook     = testhooks.NewErrHook()
 	copyMkdirErrHook    = testhooks.NewErrHook()
@@ -265,9 +268,8 @@ func copyOutputsOf(projectDir, worktree, name string) error {
 // a person who edits it, does not change it); another process of the same user
 // could still write into the staging directory before it is moved. A target
 // without outputs has the key of the empty fileset.
-func extractOutputs(worktree, projectDir, target string, outputs []string, keep func(dir string, m manifest.Manifest) error) (manifest.Manifest, error) {
-	outRoot := filepath.Join(projectDir, outDir)
-	dst := filepath.Join(outRoot, target)
+func extractOutputs(ctx context.Context, stderr io.Writer, worktree, projectDir, target string, outputs []string, keep func(dir string, m manifest.Manifest) error) (manifest.Manifest, error) {
+	dst := filepath.Join(projectDir, outDir, target)
 	if len(outputs) == 0 {
 		// Kept before the old outputs are removed, like for any other target: a failing keep leaves them.
 		if err := keepOutputsOf(keep, "", manifest.Manifest{}); err != nil {
@@ -278,64 +280,98 @@ func extractOutputs(worktree, projectDir, target string, outputs []string, keep 
 		}
 		return manifest.Manifest{}, nil
 	}
-	staging, err := newStaging(projectDir, target)
-	if err != nil {
-		return manifest.Manifest{}, err
-	}
-	defer os.RemoveAll(staging)
-
-	tree := os.DirFS(worktree)
-	for _, out := range outputs {
-		if err := checkSource(worktree, out); err != nil {
-			if errors.Is(err, fs.ErrNotExist) {
-				return manifest.Manifest{}, merrors.Errorf("declared output %s was not created", out)
+	var m manifest.Manifest
+	err := withStaging(ctx, stderr, projectDir, target, func(staging string) error {
+		tree := os.DirFS(worktree)
+		for _, out := range outputs {
+			if err := ctx.Err(); err != nil {
+				return merrors.Wrap(err)
 			}
-			return manifest.Manifest{}, merrors.Wrap(err, merrors.WithMessagef("output %s", out))
+			if err := checkSource(worktree, out); err != nil {
+				if errors.Is(err, fs.ErrNotExist) {
+					return merrors.Errorf("declared output %s was not created", out)
+				}
+				return merrors.Wrap(err, merrors.WithMessagef("output %s", out))
+			}
+			if err := copyTree(tree, out, staging); err != nil {
+				return err
+			}
 		}
-		if err := copyTree(tree, out, staging); err != nil {
-			return manifest.Manifest{}, err
+		var err error
+		if m, err = manifestOfDir(staging); err != nil {
+			return err
 		}
-	}
-	m, err := manifestOfDir(staging)
+		return keepOutputsOf(keep, staging, m)
+	})
 	if err != nil {
-		return manifest.Manifest{}, err
-	}
-	if err := keepOutputsOf(keep, staging, m); err != nil {
-		return manifest.Manifest{}, err
-	}
-	// Everything is collected: from here on the new outputs replace the old ones.
-	if err := replaceOutputs(staging, dst); err != nil {
 		return manifest.Manifest{}, err
 	}
 	return m, nil
 }
 
-// newStaging makes the directory where the outputs of target are put together
-// before they replace tj-out/<target>. The caller removes it, unless it gets an
-// error.
-func newStaging(projectDir, target string) (_ string, err error) {
+// stagingPoll is how often a writer that waits for the lock of a target tries
+// again.
+const stagingPoll = 10 * time.Millisecond
+
+// stagingDir is where the outputs are put together: tj-out/.tmp, on the same
+// file system as tj-out/<target>, so that the staging directory can be renamed.
+func stagingDir(projectDir string) string { return filepath.Join(projectDir, outDir, ".tmp") }
+
+// stagingOf is the staging directory that goes with a lock file of stagingDir.
+func stagingOf(lockFile string) string { return lockFile + ".d" }
+
+// withStaging makes tj-out/<target> the directory that build fills in a staging
+// directory, replacing the old outputs, with the lock of the target held: the
+// processes that write the same target take turns, and a staging directory that
+// a killed one left is removed when the lock is taken (and by cleanStaging when
+// the target is not built again). The staging directory is gone when it returns,
+// and the old outputs stay when build or anything else fails. A tj that has to
+// wait for the lock says so on stderr. A ctx that is done stops the wait for the
+// lock, and the work between its steps.
+func withStaging(ctx context.Context, stderr io.Writer, projectDir, target string, build func(staging string) error) error {
 	outRoot := filepath.Join(projectDir, outDir)
 	if err := os.MkdirAll(outRoot, 0o755); err != nil {
-		return "", merrors.Wrap(err)
+		return merrors.Wrap(err)
 	}
 	// Before anything is written under tj-out, so git never sees the outputs or the staging directory.
 	if err := ensureIgnoreFile(outRoot); err != nil {
-		return "", merrors.Wrap(err)
+		return merrors.Wrap(err)
 	}
-	staging, err := os.MkdirTemp(outRoot, "."+target+"-")
-	if err != nil {
-		return "", merrors.Wrap(err)
+	return tmputil.WriteNamed(ctx, stagingDir(projectDir), target, stagingPoll,
+		func() {
+			fmt.Fprintf(stderr, "tj: target %s: waiting for another tj to finish writing its outputs\n", target)
+		},
+		func(io.Writer) error { return nil },
+		func(lockFile string) error {
+			staging := stagingOf(lockFile)
+			if err := os.RemoveAll(staging); err != nil { // what a killed writer left
+				return merrors.Wrap(err)
+			}
+			if err := stagingMkdirErrHook.Apply(os.Mkdir(staging, 0o755)); err != nil {
+				return merrors.Wrap(err)
+			}
+			defer os.RemoveAll(staging)
+			if err := build(staging); err != nil {
+				return err
+			}
+			if err := ctx.Err(); err != nil {
+				return merrors.Wrap(err)
+			}
+			// Everything is collected: from here on the new outputs replace the old ones.
+			return replaceOutputs(staging, filepath.Join(outRoot, target))
+		})
+}
+
+// cleanStaging removes the staging directories that killed processes left, and
+// their lock files (said on stderr when that fails: it is not a reason to stop).
+func cleanStaging(projectDir string, stderr io.Writer, now time.Time) {
+	dir := stagingDir(projectDir)
+	_, err := tmputil.RemoveDead(dir, now, tmpMinAge, func(lockFile string) error {
+		return os.RemoveAll(stagingOf(lockFile))
+	})
+	if err = removeDeadErrHook.Apply(err); err != nil {
+		fmt.Fprintf(stderr, "tj: cannot clean up %s: %v\n", dir, err)
 	}
-	defer func() {
-		if err != nil {
-			_ = os.RemoveAll(staging)
-		}
-	}()
-	// MkdirTemp makes it 0700, and it becomes tj-out/<target>: make it like the directories below it.
-	if err := stagingChmodErrHook.Apply(os.Chmod(staging, 0o755)); err != nil {
-		return "", merrors.Wrap(err)
-	}
-	return staging, nil
 }
 
 // replaceOutputs makes the staging directory the outputs dst (tj-out/<target>),
