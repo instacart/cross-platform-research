@@ -56,6 +56,11 @@ type Result struct {
 	// ExitCode is 0 on success, 1 when the run failed and 2 for a mistake on
 	// the command line.
 	ExitCode int
+	// Ran is how many targets ran their command, including one that failed.
+	Ran int
+	// Restored is how many targets were not run because the cache already
+	// had the outputs of their action.
+	Restored int
 }
 
 // Run does what the command line in o.Args says: by default it reads
@@ -112,6 +117,7 @@ func Run(ctx context.Context, o Options) Result {
 		}
 		made[target.Name] = outs
 	}
+	res.Ran, res.Restored = int(rd.ran.Load()), int(rd.restored.Load())
 	if cmd.name == "resolve" && res.ExitCode == 0 {
 		if err := printResolved(o.Stdout, cmd.targets[0], cmd.file, made[cmd.targets[0]]); err != nil {
 			res = fail(o, err)

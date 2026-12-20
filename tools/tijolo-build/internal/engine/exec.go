@@ -68,6 +68,7 @@ func runExec(ctx context.Context, o Options, rd *runDir, t Target) (manifest.Man
 	if hit {
 		err := rd.cache.restoreTarget(ctx, o.Stderr, o.Dir, t.Name, len(spec.Outputs) > 0, m)
 		if err == nil {
+			rd.restored.Add(1)
 			return m, nil
 		}
 		if !errors.Is(err, store.ErrNotFound) {
@@ -75,6 +76,7 @@ func runExec(ctx context.Context, o Options, rd *runDir, t Target) (manifest.Man
 		}
 	}
 
+	rd.ran.Add(1)
 	cmd := exec.CommandContext(ctx, "/bin/sh", "-c", spec.Command)
 	cmd.Dir = worktree
 	cmd.Env = o.Env

@@ -120,7 +120,11 @@ func TestRun(t *testing.T) {
   - {name: user, kind: exec, inputs: [":gen"], command: "echo ran > ran", outputs: [ran]}
 `)
 
-		assert.Equal(t, 1, run().ExitCode)
+		res := run()
+
+		assert.Equal(t, 1, res.ExitCode)
+		assert.Equal(t, 1, res.Ran, "the failed target ran its command, the one after it did not")
+		assert.Equal(t, 0, res.Restored)
 		assert.Contains(t, stderr.String(), "target gen failed: exit status 2")
 		assert.NoDirExists(t, filepath.Join(dir(), "tj-out", "user"))
 	})
@@ -234,6 +238,29 @@ func TestRun(t *testing.T) {
 			require.NoError(t, err)
 			assert.True(t, has, "the manifest of "+name)
 		}
+	})
+
+	t.Run("the result counts the targets that ran their command and those that the cache answered", func(t *testing.T) {
+		RunSetup(t)
+		write(t, "a", "hello")
+		write(t, "tijolo-build.yml", `targets:
+  - {name: one, kind: exec, inputs: [a], command: "cp a o1", outputs: [o1]}
+  - {name: two, kind: exec, inputs: [":one"], command: "cp o1 o2", outputs: [o2]}
+`)
+		cacheDir := filepath.Join(t.TempDir(), "cache")
+		runBuild := func(extra ...string) Result {
+			return Run(context.Background(), Options{Dir: dir(), Args: append([]string{"build"}, extra...), TempDir: tempDir(), CacheDir: cacheDir, Env: env, Stdout: &stdout, Stderr: &stderr})
+		}
+
+		cold := runBuild()
+		warm := runBuild()
+		noCache := runBuild("--no-cache")
+
+		assert.Equal(t, Result{Ran: 2}, cold)
+		assert.Equal(t, Result{Restored: 2}, warm)
+		assert.Equal(t, Result{Ran: 2}, noCache, "--no-cache runs every target")
+		write(t, "a", "changed")
+		assert.Equal(t, Result{Ran: 2}, runBuild(), "a changed input is a miss for the target that reads it, and then for the one that reads its outputs")
 	})
 
 	t.Run("--no-cache runs every target, stores the outputs, and neither uses nor records the actions", func(t *testing.T) {

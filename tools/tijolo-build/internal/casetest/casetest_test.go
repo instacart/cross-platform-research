@@ -648,39 +648,61 @@ func TestCasetest(t *testing.T) {
 			assert.Empty(t, rec().errors)
 		})
 
-		t.Run("a second run that gives the same result, and prints nothing for a command, passes", func(t *testing.T) {
+		// countingCopy copies a to b and reports the counts of the run.
+		countingCopy := func(ran, restored int) func(int, engine.Options) engine.Result {
+			return func(_ int, o engine.Options) engine.Result {
+				res := engineCopyAToB(context.Background(), o)
+				res.Ran, res.Restored = ran, restored
+				return res
+			}
+		}
+
+		t.Run("a second run that restores what the first run ran passes", func(t *testing.T) {
 			RunSetup(t)
 
 			runWith(t, func(call int, o engine.Options) engine.Result {
 				if call == 1 {
-					fmt.Fprintln(o.Stdout, "copy | running")
+					return countingCopy(2, 1)(call, o)
 				}
-				return engineCopyAToB(context.Background(), o)
+				return countingCopy(0, 3)(call, o)
 			})
 
 			assert.Empty(t, rec().errors)
 		})
 
-		t.Run("reports a second run that runs a command again after a first run that succeeded", func(t *testing.T) {
+		t.Run("reports a second run that runs a target again after a first run that succeeded", func(t *testing.T) {
 			RunSetup(t)
 
-			runWith(t, func(_ int, o engine.Options) engine.Result {
-				fmt.Fprintln(o.Stderr, "copy | running")
-				return engineCopyAToB(context.Background(), o)
+			runWith(t, func(call int, o engine.Options) engine.Result {
+				if call == 1 {
+					return countingCopy(2, 0)(call, o)
+				}
+				return countingCopy(1, 1)(call, o)
 			})
 
-			assert.Contains(t, rec().all(), `second run: the engine ran a command again`)
-			assert.Contains(t, rec().all(), `"copy | running"`)
+			assert.Equal(t, []string{"second run: the engine ran 1 targets and restored 1, although the first run succeeded and its cache was kept: want 0 and 2"}, rec().errors)
 		})
 
-		t.Run("a command that runs again is not reported when the first run was expected to fail", func(t *testing.T) {
+		t.Run("reports a second run that restores fewer targets than the first run handled", func(t *testing.T) {
+			RunSetup(t)
+
+			runWith(t, func(call int, o engine.Options) engine.Result {
+				if call == 1 {
+					return countingCopy(2, 0)(call, o)
+				}
+				return countingCopy(0, 0)(call, o)
+			})
+
+			assert.Contains(t, rec().all(), "want 0 and 2")
+		})
+
+		t.Run("a second run that runs a target again is not reported when the first run was expected to fail", func(t *testing.T) {
 			RunSetup(t)
 			writeTree(t, filepath.Join(caseDir(), "input"), map[string]string{"a": "hello\n"})
 			writeTree(t, caseDir(), map[string]string{"case.yml": "exit_code: 1\n"})
 
 			RunCaseWarm(rec(), caseDir(), func(_ context.Context, o engine.Options) engine.Result {
-				fmt.Fprintln(o.Stderr, "copy | failing")
-				return engine.Result{ExitCode: 1}
+				return engine.Result{ExitCode: 1, Ran: 1}
 			})
 
 			assert.Empty(t, rec().errors)

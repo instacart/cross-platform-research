@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/instacart/go-merrors/merrors"
@@ -79,6 +80,9 @@ type runDir struct {
 	actions int
 	// cache is where the outputs of the targets are kept; nil when there is none.
 	cache *cache
+	// ran and restored count the targets that ran their command and those
+	// that were answered by the cache.
+	ran, restored atomic.Int32
 }
 
 // ensureUserDir makes (when it is not there) and checks <temp>/tj-<uid>, the

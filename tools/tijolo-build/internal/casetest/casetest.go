@@ -24,7 +24,6 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -128,9 +127,9 @@ func RunCase(t T, caseDir string, run RunFunc) { runCase(t, caseDir, run, false)
 // is run twice in the same directory, with the same cache, environment and
 // temporary directory: cold, and then warm. The first run is checked as
 // RunCase does. The second must give the same exit code and the same files,
-// and when the first run succeeded it must not have run a command again (every
-// target is answered by the cache): none of the lines the engine prints for a
-// command, "name | text", may be in its output.
+// and when the first run succeeded it must not have run a command again: the
+// engine reports that no target ran and that every target the first run
+// handled was answered by the cache.
 func RunCaseWarm(t T, caseDir string, run RunFunc) { runCase(t, caseDir, run, true) }
 
 func runCase(t T, caseDir string, run RunFunc, warm bool) {
@@ -183,7 +182,7 @@ func runCase(t T, caseDir string, run RunFunc, warm bool) {
 		checkNoUnusedGoldens(t, outputDir, listedOf(c))
 	}
 	if warm {
-		checkWarmRun(t, c, res.ExitCode, run, opts, inputDir, outputDir, workDir)
+		checkWarmRun(t, c, res, run, opts, inputDir, outputDir, workDir)
 	}
 }
 
@@ -208,10 +207,6 @@ func checkFiles(t T, c Case, inputDir, outputDir, workDir string) {
 	checkNoUnexpectedFiles(t, inputDir, workDir, listedOf(c), append(slices.Clone(c.Ignore), alwaysIgnored...))
 }
 
-// commandLine is a line that the engine prints for the output of a command:
-// the name of the target, a bar and the text.
-var commandLine = regexp.MustCompile(`(?m)^[A-Za-z0-9_-]+ \| .*$`)
-
 // secondRun is a T that says, in every problem it reports, that it was found by
 // the second run, so that a problem of the first run that is still there is not
 // taken for one of the cache.
@@ -223,20 +218,20 @@ func (s secondRun) Errorf(format string, args ...any) {
 
 // checkWarmRun runs the engine a second time with the same options (so the same
 // cache, environment and temporary directory) and checks it: the same exit code
-// as the first run (firstCode) and the same files, and, when the first run
+// as the first run (first) and the same files, and, when the first run
 // succeeded, no command run again.
-func checkWarmRun(t T, c Case, firstCode int, run RunFunc, opts engine.Options, inputDir, outputDir, workDir string) {
+func checkWarmRun(t T, c Case, first engine.Result, run RunFunc, opts engine.Options, inputDir, outputDir, workDir string) {
 	t.Helper()
 	t = secondRun{t}
 	var stdout, stderr bytes.Buffer
 	opts.Stdout, opts.Stderr = &stdout, &stderr
 	res := run(context.Background(), opts)
-	if res.ExitCode != firstCode {
-		t.Errorf("the engine exited with code %d, want %d (as the first run)\nstdout: %s\nstderr: %s", res.ExitCode, firstCode, stdout.String(), stderr.String())
+	if res.ExitCode != first.ExitCode {
+		t.Errorf("the engine exited with code %d, want %d (as the first run)\nstdout: %s\nstderr: %s", res.ExitCode, first.ExitCode, stdout.String(), stderr.String())
 	}
-	if firstCode == 0 {
-		if line := commandLine.FindString(stdout.String() + "\n" + stderr.String()); line != "" {
-			t.Errorf("the engine ran a command again, although the first run succeeded and its cache was kept: %q", line)
+	if first.ExitCode == 0 {
+		if res.Ran != 0 || res.Restored != first.Ran+first.Restored {
+			t.Errorf("the engine ran %d targets and restored %d, although the first run succeeded and its cache was kept: want 0 and %d", res.Ran, res.Restored, first.Ran+first.Restored)
 		}
 	}
 	checkFiles(t, c, inputDir, outputDir, workDir)
