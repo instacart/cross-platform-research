@@ -4,9 +4,7 @@ package store
 
 import (
 	"bytes"
-	"crypto/sha256"
 	"errors"
-	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -19,33 +17,6 @@ import (
 
 	"github.com/instacart/cross-platform-research/tools/tijolo-build/internal/key"
 )
-
-// keyOf is the key of the bytes with the mode, deterministic.
-func keyOf(data string, mode key.Mode) key.Key {
-	return key.Key{Domain: key.Det, Mode: mode, Sum: sha256.Sum256([]byte(data))}
-}
-
-// readAll opens a blob and reads it.
-func readAll(t *testing.T, s Store, k key.Key) string {
-	t.Helper()
-	r, err := s.Open(k)
-	require.NoError(t, err)
-	defer r.Close()
-	data, err := io.ReadAll(r)
-	require.NoError(t, err)
-	return string(data)
-}
-
-// erroringReader gives some bytes and then fails.
-type erroringReader struct{ sent bool }
-
-func (r *erroringReader) Read(p []byte) (int, error) {
-	if !r.sent {
-		r.sent = true
-		return copy(p, "partial"), nil
-	}
-	return 0, errors.New("the reader failed")
-}
 
 func TestFiles(t *testing.T) {
 	dir := func(t *testing.T) string { return filepath.Join(t.TempDir(), "store") }
@@ -60,35 +31,14 @@ func TestFiles(t *testing.T) {
 		return entries
 	}
 
-	t.Run("a stored blob is read back, for each kind of key", func(t *testing.T) {
-		for _, mode := range []key.Mode{key.File, key.Exec, key.Fileset} {
-			t.Run(mode.String(), func(t *testing.T) {
-				s := NewFiles(dir(t))
-				k := keyOf("hello "+mode.String(), mode)
-
-				require.NoError(t, s.Put(k, strings.NewReader("hello "+mode.String())))
-
-				assert.Equal(t, "hello "+mode.String(), readAll(t, s, k))
-				has, err := s.Has(k)
-				require.NoError(t, err)
-				assert.True(t, has)
-			})
-		}
+	t.Run("it does what every store does", func(t *testing.T) {
+		StoreContractTest(t, func(t *testing.T) Store { return NewFiles(dir(t)) })
 	})
 
 	t.Run("TmpDir is where the writes are made", func(t *testing.T) {
 		root := dir(t)
 
 		assert.Equal(t, filepath.Join(root, "tmp"), NewFiles(root).TmpDir())
-	})
-
-	t.Run("an empty blob is stored", func(t *testing.T) {
-		s := NewFiles(dir(t))
-		k := keyOf("", key.File)
-
-		require.NoError(t, s.Put(k, strings.NewReader("")))
-
-		assert.Equal(t, "", readAll(t, s, k))
 	})
 
 	t.Run("a blob is the file blobs/<ab>/<hex>-<mode>, read-only, and executable only for an executable", func(t *testing.T) {
@@ -109,20 +59,14 @@ func TestFiles(t *testing.T) {
 		assert.Empty(t, leftovers(t, root))
 	})
 
-	t.Run("the same bytes with two modes are two blobs, and the domain is not part of the name", func(t *testing.T) {
+	t.Run("the domain is not part of the name of a blob", func(t *testing.T) {
 		s := NewFiles(dir(t))
-		plain, exec := keyOf("x", key.File), keyOf("x", key.Exec)
+		plain := keyOf("x", key.File)
 		require.NoError(t, s.Put(plain, strings.NewReader("x")))
-
-		has, err := s.Has(exec)
-		require.NoError(t, err)
-		assert.False(t, has, "the executable blob was not stored")
 
 		nondet := plain
 		nondet.Domain = key.NonDet
-		has, err = s.Has(nondet)
-		require.NoError(t, err)
-		assert.True(t, has, "the bytes are the same whatever the domain")
+		assert.True(t, has(t, s, nondet), "the bytes are the same whatever the domain")
 	})
 
 	t.Run("storing what is there is not an error and keeps the file", func(t *testing.T) {
@@ -141,53 +85,48 @@ func TestFiles(t *testing.T) {
 		assert.Empty(t, leftovers(t, root))
 	})
 
-	t.Run("bytes that do not have the sum of the key are rejected, and nothing is stored or left", func(t *testing.T) {
-		root := dir(t)
-		s := NewFiles(root)
-		k := keyOf("what the key names", key.File)
+	t.Run("a Put that is rejected, that fails, or that is made by several writers leaves nothing in tmp", func(t *testing.T) {
+		data := strings.Repeat("shared bytes ", 1000)
+		for _, c := range []struct {
+			name    string
+			put     func(s *Files) error
+			wantErr bool
+		}{
+			{"bytes that do not have the sum", func(s *Files) error {
+				return s.Put(keyOf("what the key names", key.File), strings.NewReader("something else"))
+			}, true},
+			{"a reader that fails", func(s *Files) error {
+				return s.Put(keyOf("partial", key.File), &erroringReader{})
+			}, true},
+			{"several writers of the same blob", func(s *Files) error {
+				var wg sync.WaitGroup
+				errs := make(chan error, 16)
+				for range 16 {
+					wg.Add(1)
+					go func() {
+						defer wg.Done()
+						errs <- s.Put(keyOf(data, key.File), bytes.NewReader([]byte(data)))
+					}()
+				}
+				wg.Wait()
+				close(errs)
+				for err := range errs {
+					if err != nil {
+						return err
+					}
+				}
+				return nil
+			}, false},
+		} {
+			t.Run(c.name, func(t *testing.T) {
+				root := dir(t)
 
-		err := s.Put(k, strings.NewReader("something else"))
+				err := c.put(NewFiles(root))
 
-		require.Error(t, err)
-		assert.Contains(t, err.Error(), "do not have the sum of "+k.String())
-		has, err := s.Has(k)
-		require.NoError(t, err)
-		assert.False(t, has)
-		assert.Empty(t, leftovers(t, root))
-	})
-
-	t.Run("bytes that are wrong are rejected even when the blob is already there", func(t *testing.T) {
-		s := NewFiles(dir(t))
-		k := keyOf("right", key.File)
-		require.NoError(t, s.Put(k, strings.NewReader("right")))
-
-		err := s.Put(k, strings.NewReader("wrong"))
-
-		require.Error(t, err)
-		assert.Equal(t, "right", readAll(t, s, k), "the stored blob is untouched")
-	})
-
-	t.Run("an invalid key is rejected", func(t *testing.T) {
-		s := NewFiles(dir(t))
-
-		err := s.Put(key.Key{}, strings.NewReader(""))
-
-		require.Error(t, err)
-		assert.Contains(t, err.Error(), "invalid key")
-	})
-
-	t.Run("a missing blob is not found, and Has says no", func(t *testing.T) {
-		s := NewFiles(dir(t))
-		k := keyOf("never stored", key.File)
-
-		_, err := s.Open(k)
-		require.Error(t, err)
-		assert.ErrorIs(t, err, ErrNotFound)
-		assert.Contains(t, err.Error(), k.String())
-
-		has, err := s.Has(k)
-		require.NoError(t, err)
-		assert.False(t, has)
+				assert.Equal(t, c.wantErr, err != nil, "%v", err)
+				assert.Empty(t, leftovers(t, root))
+			})
+		}
 	})
 
 	t.Run("a store that cannot be looked into is an error, not a missing blob", func(t *testing.T) {
@@ -203,17 +142,6 @@ func TestFiles(t *testing.T) {
 
 		_, err = s.Has(k)
 		require.Error(t, err)
-	})
-
-	t.Run("a reader that fails stores nothing and leaves nothing", func(t *testing.T) {
-		root := dir(t)
-		s := NewFiles(root)
-
-		err := s.Put(keyOf("partial", key.File), &erroringReader{})
-
-		require.Error(t, err)
-		assert.Contains(t, err.Error(), "the reader failed")
-		assert.Empty(t, leftovers(t, root))
 	})
 
 	t.Run("a store that cannot be written is an error", func(t *testing.T) {
@@ -273,28 +201,4 @@ func TestFiles(t *testing.T) {
 		})
 	}
 
-	t.Run("several writers of the same blob all succeed", func(t *testing.T) {
-		root := dir(t)
-		s := NewFiles(root)
-		data := strings.Repeat("shared bytes ", 1000)
-		k := keyOf(data, key.File)
-
-		var wg sync.WaitGroup
-		errs := make(chan error, 16)
-		for range 16 {
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
-				errs <- s.Put(k, bytes.NewReader([]byte(data)))
-			}()
-		}
-		wg.Wait()
-		close(errs)
-
-		for err := range errs {
-			require.NoError(t, err)
-		}
-		assert.Equal(t, data, readAll(t, s, k))
-		assert.Empty(t, leftovers(t, root))
-	})
 }

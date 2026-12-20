@@ -200,4 +200,17 @@ func TestKey(t *testing.T) {
 		assert.Greater(t, tried, 1000)
 		assert.Greater(t, accepted, 0, "some of the edits are themselves valid keys (a change that keeps the key valid)")
 	})
+
+	t.Run("assigning a Key copies it: changing the copy does not change the original", func(t *testing.T) {
+		// The fakes keep keys, and rely on the sum being an array, not a slice.
+		orig := Key{Domain: Det, Mode: File, Sum: [32]byte{1, 2, 3}}
+		want := Key{Domain: Det, Mode: File, Sum: [32]byte{1, 2, 3}}
+
+		copied := orig
+		copied.Domain = NonDet
+		copied.Mode = Exec
+		copied.Sum[0] = 9
+
+		assert.Equal(t, want, orig)
+	})
 }
