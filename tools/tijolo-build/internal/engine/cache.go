@@ -45,7 +45,7 @@ func openCache(dir string, stderr io.Writer, now time.Time) *cache {
 	files := store.NewFiles(filepath.Join(dir, "store"))
 	actions := actioncache.NewFiles(filepath.Join(dir, "actions"))
 	for _, tmp := range []string{files.TmpDir(), actions.TmpDir()} {
-		_, err := tmputil.RemoveDead(tmp, now, tmpMinAge)
+		_, err := tmputil.RemoveDead(tmp, now, tmpMinAge, nil)
 		if err = removeDeadErrHook.Apply(err); err != nil {
 			fmt.Fprintf(stderr, "tj: cannot clean up %s: %v\n", tmp, err)
 		}

@@ -11,17 +11,22 @@
 // (a minimum age only keeps the cleaner away from a file that was just made and
 // not locked yet).
 //
+// WriteNamed is Write with a fixed name, so that the writers of one name run one
+// after the other. RemoveDead can call a function for each file it removes, to
+// remove what the writer left next to it (a directory named after the file, say).
+//
 // The lock is an flock on the open file, so it works between the processes of one
 // machine (and the containers that share the directory and the kernel). The
 // directory must be on a local file system that supports flock (network file
-// systems such as NFS are not supported): Write fails, and says why, when locking
-// is not supported, and so does RemoveDead when it has a file to lock (an empty
-// directory tells nothing about it). On systems without flock (Windows), Write
-// returns an error that says it is not supported yet, and so does RemoveDead
-// when it has a file to lock.
+// systems such as NFS are not supported): Write and WriteNamed fail, and say why,
+// when locking is not supported, and so does RemoveDead when it has a file to
+// lock (an empty directory tells nothing about it). On systems without flock
+// (Windows), Write and WriteNamed return an error that says it is not supported
+// yet, and so does RemoveDead when it has a file to lock.
 package tmputil
 
 import (
+	"errors"
 	"io"
 	"os"
 
@@ -39,9 +44,11 @@ var (
 	afterCreateHook = testhooks.NewValueHook[func(name string)]()
 )
 
-// errCannotLock is the cause of a failure to lock a file: the system or the file
-// system cannot, as opposed to a lock that somebody holds, which is not an error.
-var errCannotLock = merrors.NewSentinel("a file could not be locked")
+// errUnsupported is the cause of a failure to lock because the system or the file
+// system has no file locks at all, as opposed to a lock that somebody holds
+// (which is not an error) or one that failed for another reason (no locks
+// available, for example), which may pass.
+var errUnsupported = merrors.NewSentinel("file locks are not supported on this system")
 
 // attempts is how many times Write makes a file again when a cleaner removed the
 // one it had just made, before it was locked.
@@ -49,9 +56,11 @@ const attempts = 3
 
 // Write makes a file in dir, locked while it is written, and calls write with it,
 // then syncs it and calls promote with its name: promote moves the file to where
-// it belongs (a rename or a link). Whatever happens, the temporary name is gone
-// and the lock is released when Write returns: when promote returns nil, the file
-// is where it was moved to, and when anything fails, nothing is left.
+// it belongs (a rename or a link). The lock is released when Write returns, and
+// the temporary name is gone once the lock was taken: when promote returns nil,
+// the file is where it was moved to, and when anything fails after that, nothing
+// is left. A lock that cannot be taken for a reason other than a lack of file
+// locks on the system leaves the file, for RemoveDead.
 func Write(dir string, write func(w io.Writer) error, promote func(name string) error) error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return merrors.Wrap(err)
@@ -76,14 +85,25 @@ func writeOnce(dir string, write func(w io.Writer) error, promote func(name stri
 	if err != nil {
 		return false, merrors.Wrap(err)
 	}
-	locked := false
+	return useFile(f, write, promote)
+}
+
+// useFile locks f, which was just made or opened, and does what writeOnce says
+// from the lock on. It closes f, and removes its name if it is still f's: when
+// it is locked, or when locking is not supported on this system (nobody can hold
+// a lock, so nothing is protected). Not otherwise: a name whose lock is held by
+// a cleaner or by another writer is not ours to remove (a cleaner removes what
+// it locked).
+func useFile(f *os.File, write func(w io.Writer) error, promote func(name string) error) (bool, error) {
+	locked, unsupported := false, false
+	var err error
 	// Remove the name only if it is still this file's (after a rename it is gone,
 	// or another writer's). With the lock held, do it before closing, which
 	// releases the lock: a cleaner cannot take the name meanwhile, so nobody else
 	// can get it between the check and the removal. Without the lock the order
 	// protects nothing, and an open file cannot be removed everywhere: close first.
 	defer func() {
-		named := stillNamed(f)
+		named := stillNamed(f) && (locked || unsupported)
 		if !locked {
 			_ = f.Close()
 		}
@@ -97,6 +117,7 @@ func writeOnce(dir string, write func(w io.Writer) error, promote func(name stri
 	}
 	locked, err = tryLock(f)
 	if err = lockErrHook.Apply(err); err != nil {
+		unsupported = errors.Is(err, errUnsupported)
 		return false, merrors.Wrap(err)
 	}
 	if !locked || !stillNamed(f) {

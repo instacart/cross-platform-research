@@ -4,11 +4,13 @@ package tmputil
 
 import (
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -46,7 +48,7 @@ func TestRemoveDead(t *testing.T) {
 		}()
 		<-writing
 
-		removed, err := RemoveDead(dir, later, time.Minute)
+		removed, err := RemoveDead(dir, later, time.Minute, nil)
 
 		require.NoError(t, err)
 		assert.Equal(t, 2, removed)
@@ -67,7 +69,7 @@ func TestRemoveDead(t *testing.T) {
 		}))
 		require.Equal(t, []string{"left-behind"}, names(t, dir))
 
-		removed, err := RemoveDead(dir, later, time.Minute)
+		removed, err := RemoveDead(dir, later, time.Minute, nil)
 
 		require.NoError(t, err)
 		assert.Equal(t, 1, removed)
@@ -82,7 +84,7 @@ func TestRemoveDead(t *testing.T) {
 		require.NoError(t, os.Link(path, final))
 		t.Cleanup(func() { _ = os.Chmod(path, 0o644); _ = os.Chmod(final, 0o644) })
 
-		removed, err := RemoveDead(dir, later, time.Minute)
+		removed, err := RemoveDead(dir, later, time.Minute, nil)
 
 		require.NoError(t, err)
 		assert.Equal(t, 1, removed)
@@ -97,7 +99,7 @@ func TestRemoveDead(t *testing.T) {
 		path := file(t, dir, "finished")
 		beforeCleanHook.WithValue(func(name string) { require.NoError(t, os.Remove(name)) }).SetupInTest(t)
 
-		removed, err := RemoveDead(dir, later, time.Minute)
+		removed, err := RemoveDead(dir, later, time.Minute, nil)
 
 		require.NoError(t, err)
 		assert.Zero(t, removed)
@@ -112,7 +114,7 @@ func TestRemoveDead(t *testing.T) {
 			require.NoError(t, os.WriteFile(name, []byte("someone else's"), 0o644))
 		}).SetupInTest(t)
 
-		removed, err := RemoveDead(dir, later, time.Minute)
+		removed, err := RemoveDead(dir, later, time.Minute, nil)
 
 		require.NoError(t, err)
 		assert.Zero(t, removed)
@@ -128,7 +130,7 @@ func TestRemoveDead(t *testing.T) {
 		require.NoError(t, os.Chtimes(old, now.Add(-time.Hour), now.Add(-time.Hour)))
 		require.NoError(t, os.Chtimes(recent, now.Add(-time.Second), now.Add(-time.Second)))
 
-		removed, err := RemoveDead(dir, now, time.Minute)
+		removed, err := RemoveDead(dir, now, time.Minute, nil)
 
 		require.NoError(t, err)
 		assert.Equal(t, 1, removed)
@@ -140,7 +142,7 @@ func TestRemoveDead(t *testing.T) {
 		file(t, dir, "a")
 		statErrHook.WithError(errors.New("input/output error")).SetupInTest(t)
 
-		removed, err := RemoveDead(dir, later, time.Minute)
+		removed, err := RemoveDead(dir, later, time.Minute, nil)
 
 		require.Error(t, err)
 		assert.ErrorContains(t, err, "input/output error")
@@ -148,24 +150,41 @@ func TestRemoveDead(t *testing.T) {
 		assert.Equal(t, []string{"a"}, names(t, dir))
 	})
 
-	t.Run("a lock that fails for another reason than a writer holding it is an error, said once", func(t *testing.T) {
+	t.Run("locks that are not supported are an error, said once", func(t *testing.T) {
 		dir := t.TempDir()
 		file(t, dir, "a")
 		file(t, dir, "b")
 		file(t, dir, "c")
-		hookErr := errors.New("locking is not supported here")
+		hookErr := fmt.Errorf("locking is not supported here: %w", syscall.EOPNOTSUPP)
 		tryLockErrHook.WithError(hookErr).SetupInTest(t)
 
-		removed, err := RemoveDead(dir, later, time.Minute)
+		removed, err := RemoveDead(dir, later, time.Minute, nil)
 
 		require.Error(t, err)
-		assert.ErrorIs(t, err, errCannotLock)
+		assert.ErrorIs(t, err, errUnsupported)
 		assert.ErrorIs(t, err, hookErr, "the cause is in the chain too")
 		assert.ErrorContains(t, err, "locking is not supported here")
 		assert.ErrorContains(t, err, "cannot lock "+filepath.Join(dir, "a"))
 		assert.Equal(t, 1, strings.Count(err.Error(), "locking is not supported here"), "the same cause is not repeated for every file")
 		assert.Zero(t, removed)
 		assert.Equal(t, []string{"a", "b", "c"}, names(t, dir))
+	})
+
+	t.Run("a lock that fails for another reason is an error for each file, and not a reason to stop", func(t *testing.T) {
+		dir := t.TempDir()
+		file(t, dir, "a")
+		file(t, dir, "b")
+		tryLockErrHook.WithError(syscall.ENOLCK).SetupInTest(t)
+
+		removed, err := RemoveDead(dir, later, time.Minute, nil)
+
+		require.Error(t, err)
+		assert.ErrorIs(t, err, syscall.ENOLCK)
+		assert.NotErrorIs(t, err, errUnsupported)
+		assert.ErrorContains(t, err, "cannot lock "+filepath.Join(dir, "a"))
+		assert.ErrorContains(t, err, "cannot lock "+filepath.Join(dir, "b"))
+		assert.Zero(t, removed)
+		assert.Equal(t, []string{"a", "b"}, names(t, dir))
 	})
 
 	t.Run("a lock that is held is not an error: the file is left alone", func(t *testing.T) {
@@ -178,15 +197,64 @@ func TestRemoveDead(t *testing.T) {
 		require.NoError(t, err)
 		require.True(t, locked)
 
-		removed, err := RemoveDead(dir, later, time.Minute)
+		removed, err := RemoveDead(dir, later, time.Minute, nil)
 
 		require.NoError(t, err)
 		assert.Zero(t, removed)
 		assert.Equal(t, []string{"a"}, names(t, dir))
 	})
 
+	t.Run("cleanup is called for a dead file before it is removed, while the lock is held, and not for a file with a live writer", func(t *testing.T) {
+		dir := t.TempDir()
+		dead := file(t, dir, "dead")
+		live := file(t, dir, "live")
+		holder, err := os.Open(live)
+		require.NoError(t, err)
+		defer holder.Close()
+		locked, err := tryLock(holder)
+		require.NoError(t, err)
+		require.True(t, locked)
+		var called []string
+		var existed, lockedDuring bool
+		cleanup := func(name string) error {
+			called = append(called, name)
+			_, statErr := os.Stat(name)
+			existed = statErr == nil
+			f, err := os.Open(name)
+			require.NoError(t, err)
+			defer f.Close()
+			got, err := tryLock(f)
+			require.NoError(t, err)
+			lockedDuring = !got
+			return nil
+		}
+
+		removed, err := RemoveDead(dir, later, time.Minute, cleanup)
+
+		require.NoError(t, err)
+		assert.Equal(t, 1, removed)
+		assert.Equal(t, []string{dead}, called)
+		assert.True(t, existed, "the file is still there when cleanup is called")
+		assert.True(t, lockedDuring, "and cleanup is called with the lock held")
+		assert.Equal(t, []string{"live"}, names(t, dir))
+	})
+
+	t.Run("a cleanup that fails keeps the file, and the error says which", func(t *testing.T) {
+		dir := t.TempDir()
+		file(t, dir, "a")
+		hookErr := errors.New("the directory is busy")
+
+		removed, err := RemoveDead(dir, later, time.Minute, func(string) error { return hookErr })
+
+		require.Error(t, err)
+		assert.ErrorIs(t, err, hookErr)
+		assert.ErrorContains(t, err, "cannot clean up after "+filepath.Join(dir, "a"))
+		assert.Zero(t, removed)
+		assert.Equal(t, []string{"a"}, names(t, dir))
+	})
+
 	t.Run("a directory that is not there has nothing to remove", func(t *testing.T) {
-		removed, err := RemoveDead(filepath.Join(t.TempDir(), "missing"), later, time.Minute)
+		removed, err := RemoveDead(filepath.Join(t.TempDir(), "missing"), later, time.Minute, nil)
 
 		require.NoError(t, err)
 		assert.Zero(t, removed)
@@ -196,7 +264,7 @@ func TestRemoveDead(t *testing.T) {
 		dir := t.TempDir()
 		require.NoError(t, os.Mkdir(filepath.Join(dir, "sub"), 0o755))
 
-		removed, err := RemoveDead(dir, later, time.Minute)
+		removed, err := RemoveDead(dir, later, time.Minute, nil)
 
 		require.NoError(t, err)
 		assert.Zero(t, removed)
@@ -204,7 +272,7 @@ func TestRemoveDead(t *testing.T) {
 	})
 
 	t.Run("a path that is not a directory is an error", func(t *testing.T) {
-		_, err := RemoveDead(file(t, t.TempDir(), "plain"), later, time.Minute)
+		_, err := RemoveDead(file(t, t.TempDir(), "plain"), later, time.Minute, nil)
 
 		require.Error(t, err)
 	})
@@ -220,7 +288,7 @@ func TestRemoveDead(t *testing.T) {
 			t.Skip("this user can open any file")
 		}
 
-		removed, err := RemoveDead(dir, later, time.Minute)
+		removed, err := RemoveDead(dir, later, time.Minute, nil)
 
 		require.Error(t, err)
 		assert.ErrorContains(t, err, a)

@@ -10,5 +10,5 @@ import (
 
 // tryLock fails where files cannot be locked.
 func tryLock(*os.File) (bool, error) {
-	return false, merrors.Wrap(errCannotLock, merrors.WithMessage("temporary files are not supported on this system yet (they need file locks)"))
+	return false, merrors.Wrap(errUnsupported, merrors.WithMessage("temporary files are not supported on this system yet (they need file locks)"))
 }

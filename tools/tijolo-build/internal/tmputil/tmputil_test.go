@@ -137,6 +137,24 @@ func TestWrite(t *testing.T) {
 		}
 	})
 
+	t.Run("a lock that cannot be taken leaves the file, unless locks are not supported at all", func(t *testing.T) {
+		dir := t.TempDir()
+		tryLockErrHook.WithError(syscall.ENOLCK).SetupInTest(t)
+
+		err := Write(dir, writeString("x"), func(string) error { t.Fatal("promoted"); return nil })
+
+		require.ErrorIs(t, err, syscall.ENOLCK)
+		assert.Len(t, names(t, dir), 1, "it may be locked by another process: a cleaner removes it when it is not")
+
+		other := t.TempDir()
+		tryLockErrHook.WithError(syscall.EOPNOTSUPP).SetupInTest(t)
+
+		err = Write(other, writeString("x"), func(string) error { t.Fatal("promoted"); return nil })
+
+		require.ErrorIs(t, err, errUnsupported)
+		assert.Empty(t, names(t, other))
+	})
+
 	t.Run("a directory that cannot be made, or a file that cannot be created, is an error", func(t *testing.T) {
 		parent := t.TempDir()
 		require.NoError(t, os.WriteFile(filepath.Join(parent, "file"), []byte("x"), 0o644))
