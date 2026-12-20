@@ -221,14 +221,20 @@ func TestWriteNamed(t *testing.T) {
 		require.True(t, locked)
 		go func() {
 			time.Sleep(3 * poll)
-			_ = os.Remove(path)
-			_ = os.Mkdir(path, 0o755) // the holder is gone, and something else took the name
+			// The holder is gone, and something that is not a regular file (a link to a
+			// directory) took the name. It is renamed over the name, so that at no moment
+			// is the name free for the writer to make its own file.
+			link := filepath.Join(dir, "link")
+			_ = os.Symlink(dir, link)
+			_ = os.Rename(link, path)
 		}()
 
 		err = WriteNamed(ctx, dir, "app", poll, nil, writeString("x"), func(string) error { return nil })
 
+		// Which message depends on whether the writer looks before or after the name
+		// changes: the check of the name, or the open of a directory.
 		require.Error(t, err)
-		assert.ErrorContains(t, err, "is not a regular file")
+		assert.Regexp(t, "is not a regular file|is a directory", err.Error())
 	})
 
 	t.Run("a polling interval that is not positive is an error", func(t *testing.T) {
