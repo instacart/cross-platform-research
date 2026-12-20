@@ -27,6 +27,7 @@ type flakyStore struct {
 	hide func(key.Key) bool // Open says not found, and Has says no
 	fail func(key.Key) error
 	cut  func(key.Key) bool // Open gives a reader that fails
+	gone func(key.Key) bool // Open says not found, and Has says yes: it went away after the lookup
 }
 
 // brokenReader fails on the first read.
@@ -44,6 +45,9 @@ func (f flakyStore) Open(k key.Key) (io.ReadCloser, error) {
 	}
 	if f.cut != nil && f.cut(k) {
 		return brokenReader{}, nil
+	}
+	if f.gone != nil && f.gone(k) {
+		return nil, store.ErrNotFound
 	}
 	return f.Store.Open(k)
 }
@@ -295,5 +299,64 @@ func TestRestore(t *testing.T) {
 		err := c().restoreOutputs(dir, m())
 
 		assert.ErrorContains(t, err, "cannot restore bin/tool")
+	})
+
+	t.Run("restoreTarget puts the outputs in tj-out in place of the old ones", func(t *testing.T) {
+		RunSetup(t)
+		project := t.TempDir()
+		require.NoError(t, os.MkdirAll(filepath.Join(project, "tj-out", "t"), 0o755))
+		require.NoError(t, os.WriteFile(filepath.Join(project, "tj-out", "t", "old"), []byte("old"), 0o644))
+
+		err := c().restoreTarget(project, "t", true, m())
+
+		require.NoError(t, err)
+		data, err := os.ReadFile(filepath.Join(project, "tj-out", "t", "bin", "tool"))
+		require.NoError(t, err)
+		assert.Equal(t, "#!/bin/sh\n", string(data))
+		assert.NoFileExists(t, filepath.Join(project, "tj-out", "t", "old"))
+		entries, err := os.ReadDir(filepath.Join(project, "tj-out"))
+		require.NoError(t, err)
+		for _, e := range entries {
+			assert.NotContains(t, e.Name(), ".t-", "the staging directory is gone")
+		}
+	})
+
+	t.Run("restoreTarget of a target with no declared outputs leaves no tj-out directory for it", func(t *testing.T) {
+		RunSetup(t)
+		project := t.TempDir()
+		require.NoError(t, os.MkdirAll(filepath.Join(project, "tj-out", "t"), 0o755))
+
+		err := c().restoreTarget(project, "t", false, manifest.Manifest{})
+
+		require.NoError(t, err)
+		assert.NoDirExists(t, filepath.Join(project, "tj-out", "t"))
+	})
+
+	t.Run("restoreTarget keeps the old outputs when a file is no longer in the store", func(t *testing.T) {
+		withStore(t, func(t *testing.T, real store.Store) store.Store {
+			return flakyStore{Store: real, hide: func(k key.Key) bool { return k == plainFile("alpha") }}
+		})
+		RunSetup(t)
+		project := t.TempDir()
+		require.NoError(t, os.MkdirAll(filepath.Join(project, "tj-out", "t"), 0o755))
+		require.NoError(t, os.WriteFile(filepath.Join(project, "tj-out", "t", "old"), []byte("old"), 0o644))
+
+		err := c().restoreTarget(project, "t", true, m())
+
+		require.ErrorIs(t, err, store.ErrNotFound)
+		assert.FileExists(t, filepath.Join(project, "tj-out", "t", "old"))
+		entries, err := os.ReadDir(filepath.Join(project, "tj-out"))
+		require.NoError(t, err)
+		assert.Len(t, entries, 2, "tj-out holds t and the ignore file, and no staging directory")
+	})
+
+	t.Run("restoreTarget reports a tj-out it cannot make", func(t *testing.T) {
+		RunSetup(t)
+		project := t.TempDir()
+		require.NoError(t, os.WriteFile(filepath.Join(project, "tj-out"), []byte("x"), 0o644))
+
+		err := c().restoreTarget(project, "t", true, m())
+
+		require.Error(t, err)
 	})
 }

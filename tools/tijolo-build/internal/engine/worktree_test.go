@@ -364,6 +364,22 @@ func TestWorktree(t *testing.T) {
 	})
 
 	t.Run("copyInputs", func(t *testing.T) {
+		t.Run("a copy has the permission of a plain file or of an executable, whatever the original had", func(t *testing.T) {
+			RunSetup(t)
+			write(t, project(), "private", "p")
+			write(t, project(), "script", "s")
+			require.NoError(t, os.Chmod(filepath.Join(project(), "private"), 0o600))
+			require.NoError(t, os.Chmod(filepath.Join(project(), "script"), 0o710))
+
+			require.NoError(t, copyInputs(project(), worktree(), []string{"private", "script"}))
+
+			for name, want := range map[string]os.FileMode{"private": 0o644, "script": 0o755} {
+				info, err := os.Stat(filepath.Join(worktree(), name))
+				require.NoError(t, err)
+				assert.Equal(t, want, info.Mode().Perm(), name)
+			}
+		})
+
 		t.Run("an input that cannot be looked at is an error naming it", func(t *testing.T) {
 			RunSetup(t)
 			write(t, project(), "locked/x", "x")

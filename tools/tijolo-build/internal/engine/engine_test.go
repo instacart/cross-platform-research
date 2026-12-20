@@ -246,8 +246,8 @@ func TestRun(t *testing.T) {
 		res := Run(context.Background(), Options{Dir: dir(), TempDir: tempDir(), CacheDir: filepath.Join(blocker, "cache"), Env: env, Stdout: &stdout, Stderr: &stderr})
 
 		assert.Equal(t, 1, res.ExitCode)
-		assert.Contains(t, stderr.String(), "target app: cannot collect its outputs")
-		assert.NoFileExists(t, filepath.Join(dir(), "tj-out", "app", "b"), "the outputs were not moved into tj-out")
+		assert.Contains(t, stderr.String(), "target app: cannot look up its action")
+		assert.NoFileExists(t, filepath.Join(dir(), "tj-out", "app", "b"), "the command did not run")
 	})
 
 	t.Run("resolve of a target that fails prints no key and exits with 1", func(t *testing.T) {

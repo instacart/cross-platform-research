@@ -278,22 +278,11 @@ func extractOutputs(worktree, projectDir, target string, outputs []string, keep 
 		}
 		return manifest.Manifest{}, nil
 	}
-	if err := os.MkdirAll(outRoot, 0o755); err != nil {
-		return manifest.Manifest{}, merrors.Wrap(err)
-	}
-	// Before anything is written under tj-out, so git never sees the outputs or the staging directory.
-	if err := ensureIgnoreFile(outRoot); err != nil {
-		return manifest.Manifest{}, merrors.Wrap(err)
-	}
-	staging, err := os.MkdirTemp(outRoot, "."+target+"-")
+	staging, err := newStaging(projectDir, target)
 	if err != nil {
-		return manifest.Manifest{}, merrors.Wrap(err)
+		return manifest.Manifest{}, err
 	}
 	defer os.RemoveAll(staging)
-	// MkdirTemp makes it 0700, and it becomes tj-out/<target>: make it like the directories below it.
-	if err := stagingChmodErrHook.Apply(os.Chmod(staging, 0o755)); err != nil {
-		return manifest.Manifest{}, merrors.Wrap(err)
-	}
 
 	tree := os.DirFS(worktree)
 	for _, out := range outputs {
@@ -315,13 +304,47 @@ func extractOutputs(worktree, projectDir, target string, outputs []string, keep 
 		return manifest.Manifest{}, err
 	}
 	// Everything is collected: from here on the new outputs replace the old ones.
-	if err := os.RemoveAll(dst); err != nil {
-		return manifest.Manifest{}, merrors.Wrap(err)
-	}
-	if err := renameErrHook.Apply(os.Rename(staging, dst)); err != nil {
-		return manifest.Manifest{}, merrors.Wrap(err)
+	if err := replaceOutputs(staging, dst); err != nil {
+		return manifest.Manifest{}, err
 	}
 	return m, nil
+}
+
+// newStaging makes the directory where the outputs of target are put together
+// before they replace tj-out/<target>. The caller removes it, unless it gets an
+// error.
+func newStaging(projectDir, target string) (_ string, err error) {
+	outRoot := filepath.Join(projectDir, outDir)
+	if err := os.MkdirAll(outRoot, 0o755); err != nil {
+		return "", merrors.Wrap(err)
+	}
+	// Before anything is written under tj-out, so git never sees the outputs or the staging directory.
+	if err := ensureIgnoreFile(outRoot); err != nil {
+		return "", merrors.Wrap(err)
+	}
+	staging, err := os.MkdirTemp(outRoot, "."+target+"-")
+	if err != nil {
+		return "", merrors.Wrap(err)
+	}
+	defer func() {
+		if err != nil {
+			_ = os.RemoveAll(staging)
+		}
+	}()
+	// MkdirTemp makes it 0700, and it becomes tj-out/<target>: make it like the directories below it.
+	if err := stagingChmodErrHook.Apply(os.Chmod(staging, 0o755)); err != nil {
+		return "", merrors.Wrap(err)
+	}
+	return staging, nil
+}
+
+// replaceOutputs makes the staging directory the outputs dst (tj-out/<target>),
+// removing the old ones.
+func replaceOutputs(staging, dst string) error {
+	if err := os.RemoveAll(dst); err != nil {
+		return merrors.Wrap(err)
+	}
+	return merrors.Wrap(renameErrHook.Apply(os.Rename(staging, dst)))
 }
 
 // keepOutputsOf calls keep, when there is one, with the collected outputs: the
@@ -384,8 +407,19 @@ func checkSource(root, rel string) error {
 	return nil
 }
 
+// copyPerm is the permission of a copy of a file: 0755 when the owner can
+// execute it, and 0644 otherwise. That is all a key records (like git), so a
+// file looks the same after a run and after a restore from the cache.
+func copyPerm(mode fs.FileMode) fs.FileMode {
+	if mode&0o100 != 0 {
+		return 0o755
+	}
+	return 0o644
+}
+
 // copyTree copies the file or directory rel of src to the same relative path
-// under dst, keeping file permissions. Paths are slash-separated until they
+// under dst. A file is 0755 if the owner can execute it and 0644 otherwise, as
+// copyPerm says. Paths are slash-separated until they
 // reach the filesystem. Directories are made when a file needs them, so a directory
 // with no files in it is not copied. Symlinks are not supported yet.
 func copyTree(src fs.FS, rel, dst string) error {
@@ -407,7 +441,7 @@ func copyTree(src fs.FS, rel, dst string) error {
 			if err := copyMkdirErrHook.Apply(os.MkdirAll(filepath.Dir(target), 0o755)); err != nil {
 				return merrors.Wrap(err)
 			}
-			if err := copyFile(src, path, target, info.Mode().Perm()); errors.Is(err, fs.ErrExist) {
+			if err := copyFile(src, path, target, copyPerm(info.Mode())); errors.Is(err, fs.ErrExist) {
 				return merrors.Errorf("%s is given twice: two of the declared paths provide it", path)
 			} else if err != nil {
 				return merrors.Wrap(err)

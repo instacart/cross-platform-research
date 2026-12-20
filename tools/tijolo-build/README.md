@@ -190,15 +190,20 @@ manifest of the outputs, which lists the files and their keys, is a blob too, so
 target succeeds and its outputs are in the cache, `tj` also records the action under the key of the
 action (a sha256 of the kind of the target, its command, the paths it produces, the whole
 environment the command sees, and the files that were in its worktree when it started), in
-`actions/`, as the key of the manifest of its outputs. Nothing is read back from the cache yet, so
-every build still runs every target, and nothing is ever removed from it yet. The environment is
-part of the key as the command sees it, which is the environment of `tj`, so a variable that changes
-from one run to the next (a session id, say) makes a new action each time; an allow-list is for
-later. The key is made whether or not there is a cache, so a target that has an input file whose
-path a fileset cannot hold (a backslash, or bytes that are not UTF-8 in the name) fails, as one with
-such an output does. The cache directory must be on a local file system (Windows and network file
-systems such as NFS are not supported yet). Without a home directory `tj` says so and runs without a
-cache. If the cache cannot be written, the target fails.
+`actions/`, as the key of the manifest of its outputs. An exec target whose action is in the cache
+is not run again: the files of its outputs are put back in `tj-out/<target>` (the old outputs are
+replaced) and its key is the same as when it ran. If a file of the outputs is no longer in the
+cache, the target runs. The worktree of the target is still made first, because the key of the
+action comes from its files. A file copied into a worktree or into `tj-out` is 0755 if its owner can
+execute it and 0644 otherwise, whether it came from a run or from the cache. Nothing is ever removed
+from the cache yet. The environment is part of the key as the command sees it, which is the
+environment of `tj`, so a variable that changes from one run to the next (a session id, say) makes a
+new action each time; an allow-list is for later. The key is made whether or not there is a cache,
+so a target that has an input file whose path a fileset cannot hold (a backslash, or bytes that are
+not UTF-8 in the name) fails, as one with such an output does. The cache directory must be on a
+local file system (Windows and network file systems such as NFS are not supported yet). Without a
+home directory `tj` says so and runs without a cache. If the cache cannot be written, the target
+fails.
 
 `tj list` prints a line for each target, in the order a full build runs them: `:name`, its kind,
 the targets it uses and the paths it produces. It reads the file and runs nothing.

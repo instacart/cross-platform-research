@@ -105,3 +105,25 @@ func (c *cache) restoreFile(name string, k key.Key) error {
 	}
 	return merrors.Wrap(writeFile(name, r, perm))
 }
+
+// restoreTarget makes tj-out/<target> in projectDir hold the outputs m, as it
+// does after the target ran. declared says whether the target declares outputs:
+// one that does not has no tj-out/<target>. The files are put together in a
+// staging directory first, so the old outputs stay when a file cannot be
+// restored; a file gone from the store gives an error that matches
+// store.ErrNotFound. The cache must not be nil.
+func (c *cache) restoreTarget(projectDir, target string, declared bool, m manifest.Manifest) error {
+	dst := filepath.Join(projectDir, outDir, target)
+	if !declared {
+		return merrors.Wrap(os.RemoveAll(dst))
+	}
+	staging, err := newStaging(projectDir, target)
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(staging)
+	if err := c.restoreOutputs(staging, m); err != nil {
+		return err
+	}
+	return replaceOutputs(staging, dst)
+}

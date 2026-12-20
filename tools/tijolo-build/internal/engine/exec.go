@@ -12,6 +12,7 @@ import (
 	"github.com/instacart/go-testhooks/testhooks"
 
 	"github.com/instacart/cross-platform-research/tools/tijolo-build/internal/manifest"
+	"github.com/instacart/cross-platform-research/tools/tijolo-build/internal/store"
 )
 
 // waitDelayHook lets a test shorten how long a cancelled command may keep the
@@ -56,6 +57,22 @@ func runExec(ctx context.Context, o Options, rd *runDir, t Target) (manifest.Man
 	action, err := actionKeyOf(worktree, t, spec, o.Env)
 	if err != nil {
 		return manifest.Manifest{}, merrors.Wrap(err, merrors.WithMessagef("target %s: cannot make the key of its action", t.Name))
+	}
+
+	// An action that was answered before is not run again: its outputs come from
+	// the cache. A file that went away since the lookup also makes it a miss.
+	m, hit, err := rd.cache.lookup(action)
+	if err != nil {
+		return manifest.Manifest{}, merrors.Wrap(err, merrors.WithMessagef("target %s: cannot look up its action", t.Name))
+	}
+	if hit {
+		err := rd.cache.restoreTarget(o.Dir, t.Name, len(spec.Outputs) > 0, m)
+		if err == nil {
+			return m, nil
+		}
+		if !errors.Is(err, store.ErrNotFound) {
+			return manifest.Manifest{}, merrors.Wrap(err, merrors.WithMessagef("target %s: cannot restore its outputs", t.Name))
+		}
 	}
 
 	cmd := exec.CommandContext(ctx, "/bin/sh", "-c", spec.Command)
