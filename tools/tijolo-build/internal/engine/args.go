@@ -11,9 +11,12 @@ import (
 )
 
 // usage is what tj prints for help, and after a mistake on the command line.
-const usage = `usage: tj build [--keep] [:target ...]    build the targets, with the targets they use (all of
+const usage = `usage: tj build [--keep] [--no-cache] [:target ...]
+                                          build the targets, with the targets they use (all of
                                           them by default); --keep leaves the worktrees of the
-                                          actions and prints where they are
+                                          actions and prints where they are; --no-cache runs
+                                          every target, without the actions the cache
+                                          remembers (the outputs are still stored)
        tj resolve :target[:/path]         build the target, with the targets it uses, and print the
                                           key of its outputs, or of one file of them (the commands'
                                           output goes to standard error)
@@ -38,6 +41,9 @@ type command struct {
 	targets []string
 	// keep says that the worktrees of the actions are not removed.
 	keep bool
+	// noCache says that the actions in the cache are not used, neither looked
+	// up nor recorded: every target runs.
+	noCache bool
 	// file is the path of one file of the outputs of the target that resolve
 	// prints the key of; empty means all of them.
 	file string
@@ -63,11 +69,14 @@ func parseArgs(args []string) (command, error) {
 		return command{name: "list"}, nil
 	case "build":
 		var targets []string
-		keep := false
+		keep, noCache := false, false
 		for _, arg := range args[1:] {
 			switch {
 			case arg == "--keep":
 				keep = true
+				continue
+			case arg == "--no-cache":
+				noCache = true
 				continue
 			case strings.HasPrefix(arg, "-"):
 				return command{}, usageErrorf("unknown option %q", arg)
@@ -78,7 +87,7 @@ func parseArgs(args []string) (command, error) {
 			}
 			targets = append(targets, name)
 		}
-		return command{name: "build", targets: targets, keep: keep}, nil
+		return command{name: "build", targets: targets, keep: keep, noCache: noCache}, nil
 	case "resolve":
 		if len(args) != 2 {
 			return command{}, usageErrorf("resolve takes exactly one label, like :app or :app:/bin/app")

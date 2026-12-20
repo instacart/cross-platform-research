@@ -130,6 +130,17 @@ func TestRestore(t *testing.T) {
 		assert.False(t, ok)
 	})
 
+	t.Run("lookup misses for a cache that does not use the actions, although the action is recorded", func(t *testing.T) {
+		RunSetup(t)
+		cc := c()
+		cc.noActions = true
+
+		_, ok, err := cc.lookup(action())
+
+		require.NoError(t, err)
+		assert.False(t, ok)
+	})
+
 	t.Run("lookup misses for a nil cache", func(t *testing.T) {
 		RunSetup(t)
 		var none *cache

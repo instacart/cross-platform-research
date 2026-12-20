@@ -235,6 +235,51 @@ func TestRun(t *testing.T) {
 		}
 	})
 
+	t.Run("--no-cache runs every target, stores the outputs, and neither uses nor records the actions", func(t *testing.T) {
+		RunSetup(t)
+		write(t, "a", "hello")
+		counter := filepath.Join(t.TempDir(), "count")
+		write(t, "tijolo-build.yml", "targets:\n  - {name: app, kind: exec, inputs: [a], command: \"echo x >> "+counter+"; cp a b\", outputs: [b]}\n")
+		cacheDir := filepath.Join(t.TempDir(), "cache")
+		build := func(extra ...string) Result {
+			return Run(context.Background(), Options{Dir: dir(), Args: append([]string{"build"}, extra...), TempDir: tempDir(), CacheDir: cacheDir, Env: env, Stdout: &stdout, Stderr: &stderr})
+		}
+		runs := func() int {
+			data, err := os.ReadFile(counter)
+			require.NoError(t, err)
+			return strings.Count(string(data), "x\n")
+		}
+
+		res := build("--no-cache")
+
+		require.Equal(t, 0, res.ExitCode, stderr.String())
+		assert.Equal(t, 1, runs())
+		has, err := store.NewFiles(filepath.Join(cacheDir, "store")).Has(fileKey("hello"))
+		require.NoError(t, err)
+		assert.True(t, has, "the outputs are in the store")
+		assert.NoDirExists(t, filepath.Join(cacheDir, "actions"), "but no action was recorded")
+		got, err := os.ReadFile(filepath.Join(dir(), "tj-out", "app", "b"))
+		require.NoError(t, err)
+		assert.Equal(t, "hello", string(got), "the outputs are still in tj-out")
+
+		require.Equal(t, 0, build().ExitCode, stderr.String())
+		require.Equal(t, 0, build().ExitCode, stderr.String())
+		assert.Equal(t, 2, runs(), "with the cache, the second build did not run the command")
+		// Make the record say something else, so that using it or writing it again can be seen.
+		records, err := filepath.Glob(filepath.Join(cacheDir, "actions", "records", "*", "*.json"))
+		require.NoError(t, err)
+		require.Len(t, records, 1)
+		other := `{"format":"action/v1","outputs":"d:040000:` + strings.Repeat("0", 64) + `"}`
+		require.NoError(t, os.WriteFile(records[0], []byte(other), 0o644))
+
+		require.Equal(t, 0, build("--no-cache").ExitCode, stderr.String())
+
+		assert.Equal(t, 3, runs(), "it ran although the action was recorded")
+		got, err = os.ReadFile(records[0])
+		require.NoError(t, err)
+		assert.Equal(t, other, string(got), "and it did not write the record again")
+	})
+
 	t.Run("a build removes the staging directories that killed processes left, and their lock files", func(t *testing.T) {
 		RunSetup(t)
 		write(t, "tijolo-build.yml", "targets:\n  - {name: app, kind: exec, command: \"true\"}\n")

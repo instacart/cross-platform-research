@@ -103,6 +103,17 @@ func TestArgs(t *testing.T) {
 			require.Error(t, err)
 		})
 
+		t.Run("--no-cache is an option of build, and not of the other commands", func(t *testing.T) {
+			cmd, err := parseArgs([]string{"build", "--no-cache", ":a", "--keep"})
+			require.NoError(t, err)
+			assert.Equal(t, command{name: "build", targets: []string{"a"}, keep: true, noCache: true}, cmd)
+
+			_, err = parseArgs([]string{"resolve", "--no-cache"})
+			assert.ErrorContains(t, err, `unknown option "--no-cache"`)
+			_, err = parseArgs([]string{"list", "--no-cache"})
+			assert.ErrorContains(t, err, "list takes no arguments")
+		})
+
 		t.Run("help in its three spellings", func(t *testing.T) {
 			for _, arg := range []string{"help", "-h", "--help"} {
 				cmd, err := parseArgs([]string{arg})

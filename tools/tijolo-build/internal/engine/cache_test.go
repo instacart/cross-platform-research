@@ -53,7 +53,7 @@ func TestCache(t *testing.T) {
 	now := time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC)
 
 	t.Run("no directory means no cache", func(t *testing.T) {
-		assert.Nil(t, openCache("", io.Discard, now))
+		assert.Nil(t, openCache("" /* noActions= */, false, io.Discard, now))
 	})
 
 	t.Run("a cache that is nil keeps nothing", func(t *testing.T) {
@@ -76,7 +76,7 @@ func TestCache(t *testing.T) {
 		}
 		var stderr bytes.Buffer
 
-		c := openCache(dir, &stderr, now)
+		c := openCache(dir /* noActions= */, false, &stderr, now)
 
 		require.NotNil(t, c)
 		for _, sub := range []string{"store", "actions"} {
@@ -86,12 +86,17 @@ func TestCache(t *testing.T) {
 		assert.Empty(t, stderr.String())
 	})
 
+	t.Run("a cache can be opened without the actions", func(t *testing.T) {
+		assert.True(t, openCache(t.TempDir() /* noActions= */, true, io.Discard, now).noActions)
+		assert.False(t, openCache(t.TempDir() /* noActions= */, false, io.Discard, now).noActions)
+	})
+
 	t.Run("a failing cleanup is said on stderr and does not stop the cache or the other cleanup", func(t *testing.T) {
 		dir := t.TempDir()
 		removeDeadErrHook.WithError(errors.New("disk trouble")).SetupInTest(t)
 		var stderr bytes.Buffer
 
-		c := openCache(dir, &stderr, now)
+		c := openCache(dir /* noActions= */, false, &stderr, now)
 
 		require.NotNil(t, c)
 		assert.Contains(t, stderr.String(), "tj: cannot clean up "+filepath.Join(dir, "store", "tmp"))
@@ -102,6 +107,16 @@ func TestCache(t *testing.T) {
 		var c *cache
 
 		assert.NoError(t, c.record(actioncache.ActionKey{}, manifest.Manifest{Entries: map[string]key.Key{"a\\b": fileKey("x")}}))
+	})
+
+	t.Run("a cache that does not use the actions records nothing", func(t *testing.T) {
+		c := &cache{actions: actioncache.NewFiles(filepath.Join(t.TempDir(), "actions")), noActions: true}
+		a := actioncache.ActionKey{1}
+
+		require.NoError(t, c.record(a, manifest.Manifest{Entries: map[string]key.Key{"a.txt": fileKey("alpha")}}))
+
+		_, err := c.actions.Get(a)
+		assert.ErrorIs(t, err, actioncache.ErrNotFound)
 	})
 
 	t.Run("record remembers the key of the outputs for the action", func(t *testing.T) {

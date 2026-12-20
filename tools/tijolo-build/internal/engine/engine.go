@@ -81,7 +81,7 @@ func Run(ctx context.Context, o Options) Result {
 	if err != nil {
 		return fail(o, err)
 	}
-	rd.cache = openCache(o.CacheDir, o.Stderr, time.Now())
+	rd.cache = openCache(o.CacheDir /* noActions= */, cmd.noCache, o.Stderr, time.Now())
 	cleanStaging(o.Dir, o.Stderr, time.Now())
 	res := Result{}
 	runOptions := o

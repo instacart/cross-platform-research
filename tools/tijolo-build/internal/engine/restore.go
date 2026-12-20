@@ -20,9 +20,9 @@ import (
 // its outputs, when it is recorded and every file it names is still in the store.
 // It reports false (a miss, not an error) for an action that has no record, and
 // for one whose manifest or files have been removed from the store since. A nil
-// cache has no records.
+// cache has no records, and neither has one that does not use the actions.
 func (c *cache) lookup(a actioncache.ActionKey) (manifest.Manifest, bool, error) {
-	if c == nil {
+	if c == nil || c.noActions {
 		return manifest.Manifest{}, false, nil
 	}
 	res, err := c.actions.Get(a)

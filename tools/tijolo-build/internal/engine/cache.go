@@ -32,13 +32,17 @@ type cache struct {
 	store store.Store
 	// actions remembers what each action produced, by the key of the action.
 	actions actioncache.ActionCache
+	// noActions says that the actions are not used: lookup finds nothing and record
+	// remembers nothing, so every target runs. The store is still used.
+	noActions bool
 }
 
 // openCache opens the cache in dir (Options.CacheDir), and removes the leftovers
 // of writers that were killed, in the store and in the action cache (said on
 // stderr when that fails: it is not a reason to stop). An empty dir means no
-// cache, and it returns nil.
-func openCache(dir string, stderr io.Writer, now time.Time) *cache {
+// cache, and it returns nil. With noActions the cache does not use the actions
+// (see cache.noActions).
+func openCache(dir string, noActions bool, stderr io.Writer, now time.Time) *cache {
 	if dir == "" {
 		return nil
 	}
@@ -50,7 +54,7 @@ func openCache(dir string, stderr io.Writer, now time.Time) *cache {
 			fmt.Fprintf(stderr, "tj: cannot clean up %s: %v\n", tmp, err)
 		}
 	}
-	return &cache{store: files, actions: actions}
+	return &cache{store: files, actions: actions, noActions: noActions}
 }
 
 // keepOutputs puts the outputs of a target in the store: the files, which are in
@@ -92,9 +96,10 @@ func (c *cache) keepFile(file string, m manifest.Manifest, path string) error {
 
 // record remembers that the action a produced the outputs m. The outputs must be
 // in the store already (see keepOutputs), so that a record never names what is
-// not there. A nil cache records nothing.
+// not there. A nil cache records nothing, and neither does one that does not use
+// the actions.
 func (c *cache) record(a actioncache.ActionKey, m manifest.Manifest) error {
-	if c == nil {
+	if c == nil || c.noActions {
 		return nil
 	}
 	k, err := m.Key()

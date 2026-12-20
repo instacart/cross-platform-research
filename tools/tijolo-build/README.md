@@ -133,7 +133,8 @@ shown in pieces.
 ## Command line
 
 ```
-tj build [--keep] [:target ...]    build the targets, with the targets they use (all of them by default)
+tj build [--keep] [--no-cache] [:target ...]
+                                   build the targets, with the targets they use (all of them by default)
 tj resolve :target[:/path]         build the target, with the targets it uses, and print the key of its outputs,
                                    or of one file of them
 tj list                            list the targets, in the order they run in
@@ -211,7 +212,9 @@ so a target that has an input file whose path a fileset cannot hold (a backslash
 not UTF-8 in the name) fails, as one with such an output does. The cache directory must be on a
 local file system (Windows and network file systems such as NFS are not supported yet). Without a
 home directory `tj` says so and runs without a cache. If the cache cannot be written, the target
-fails.
+fails. `tj build --no-cache` runs every target without the actions the cache remembers: it does not
+look for the action and does not record it, but the outputs are still stored. The outputs are put in
+`tj-out` as always.
 
 `tj list` prints a line for each target, in the order a full build runs them: `:name`, its kind,
 the targets it uses and the paths it produces. It reads the file and runs nothing.

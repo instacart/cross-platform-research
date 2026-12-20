@@ -59,7 +59,7 @@ func inRunDirWith(ctx context.Context, o Options, t Target, change func(*cache))
 		return manifest.Manifest{}, err
 	}
 	defer func() { _ = rd.close() }()
-	rd.cache = openCache(o.CacheDir, o.Stderr, time.Now())
+	rd.cache = openCache(o.CacheDir /* noActions= */, false, o.Stderr, time.Now())
 	if change != nil {
 		change(rd.cache)
 	}
