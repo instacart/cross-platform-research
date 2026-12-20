@@ -84,9 +84,12 @@ func Run(ctx context.Context, o Options) Result {
 	if err != nil {
 		return fail(o, err)
 	}
-	c, err := cacheOf(o /* noActions= */, cmd.noCache, time.Now())
+	c, err := cacheOf(o, cmd.actions(), time.Now())
 	if err != nil {
 		return fail(o, err)
+	}
+	if c == nil && cmd.checkDeterminism {
+		return fail(o, merrors.Errorf("--check-determinism needs a cache to compare with, and there is none"))
 	}
 	rd, err := newRunDir(o.TempDir, cmd.keep)
 	if err != nil {

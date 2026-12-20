@@ -96,7 +96,7 @@ func TestRestore(t *testing.T) {
 		require.NoError(t, os.WriteFile(filepath.Join(src, "bin", "tool"), []byte("#!/bin/sh\n"), 0o755))
 		dir := t.TempDir()
 		files, actions := store.NewFiles(filepath.Join(dir, "store")), actioncache.NewFiles(filepath.Join(dir, "actions"))
-		seed := newCache(files, actions /* noActions= */, false)
+		seed := newCache(files, actions, useActions)
 		require.NoError(t, seed.keepOutputs(src, m()))
 		require.NoError(t, seed.record(action(), m()))
 		return struct {
@@ -106,8 +106,8 @@ func TestRestore(t *testing.T) {
 	})
 	files := Let(t, func(t *testing.T) store.Store { return seeded().files })
 	actions := Let(t, func(t *testing.T) actioncache.ActionCache { return seeded().actions })
-	noActions := LetValue(t, false)
-	c := Let(t, func(t *testing.T) *cache { return newCache(files(), actions(), noActions()) })
+	mode := LetValue(t, useActions)
+	c := Let(t, func(t *testing.T) *cache { return newCache(files(), actions(), mode()) })
 	manifestKey := func(t *testing.T) key.Key {
 		t.Helper()
 		k, err := m().Key()
@@ -140,15 +140,17 @@ func TestRestore(t *testing.T) {
 		assert.False(t, ok)
 	})
 
-	t.Run("lookup misses for a cache that does not use the actions, although the action is recorded", func(t *testing.T) {
-		ModifyLetValue(t, noActions, true)
-		RunSetup(t)
+	for name, kind := range map[string]actionMode{"skips": skipActions, "checks": checkActions} {
+		t.Run("lookup misses for a cache that "+name+" the actions, although the action is recorded", func(t *testing.T) {
+			ModifyLetValue(t, mode, kind)
+			RunSetup(t)
 
-		_, ok, err := c().lookup(action())
+			_, ok, err := c().lookup(action())
 
-		require.NoError(t, err)
-		assert.False(t, ok)
-	})
+			require.NoError(t, err)
+			assert.False(t, ok)
+		})
+	}
 
 	t.Run("lookup misses for a nil cache", func(t *testing.T) {
 		RunSetup(t)

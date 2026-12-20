@@ -22,7 +22,7 @@ import (
 // for one whose manifest or files have been removed from the store since. A nil
 // cache has no records, and neither has one that does not use the actions.
 func (c *cache) lookup(a actioncache.ActionKey) (manifest.Manifest, bool, error) {
-	if c == nil || c.noActions {
+	if c == nil || c.mode != useActions {
 		return manifest.Manifest{}, false, nil
 	}
 	res, err := c.actions.Get(a)

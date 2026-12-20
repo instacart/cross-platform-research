@@ -113,6 +113,9 @@ func runExec(ctx context.Context, o Options, rd *runDir, t Target) (manifest.Man
 		if err := rd.cache.record(action, m); err != nil {
 			return manifest.Manifest{}, merrors.Wrap(err, merrors.WithMessagef("target %s: cannot record its action", t.Name))
 		}
+		if err := rd.cache.check(o.Stderr, t.Name, action, m); err != nil {
+			return manifest.Manifest{}, err
+		}
 		return m, nil
 	case errors.As(err, &exitErr):
 		// The text is the whole message; exitErr stays reachable with errors.As.

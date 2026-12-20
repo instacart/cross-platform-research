@@ -133,7 +133,7 @@ shown in pieces.
 ## Command line
 
 ```
-tj build [--keep] [--no-cache] [:target ...]
+tj build [--keep] [--no-cache | --check-determinism] [:target ...]
                                    build the targets, with the targets they use (all of them by default)
 tj resolve :target[:/path]         build the target, with the targets it uses, and print the key of its outputs,
                                    or of one file of them
@@ -215,6 +215,15 @@ home directory `tj` says so and runs without a cache. If the cache cannot be wri
 fails. `tj build --no-cache` runs every target without the actions the cache remembers: it does not
 look for the action and does not record it, but the outputs are still stored. The outputs are put in
 `tj-out` as always.
+
+`tj build --check-determinism` also runs every target, and compares its outputs with what the cache
+remembers for the same action (the same command, environment and inputs). Outputs that are the same
+print `tj: target t: same outputs as the last time this action ran`. Outputs that differ fail the
+target, and the message names the files that differ when the earlier outputs are still in the
+store: either the target is not deterministic, or it reads something that is not in its action (the
+time, the network, a variable of the environment). An action with no record has nothing to compare,
+and `tj` says so; the check never records anything, so run a normal build first to make the record.
+It needs a cache (without one it fails before anything runs, and does not go with `--no-cache`). The first target that differs stops the build, as any failure does.
 
 `tj list` prints a line for each target, in the order a full build runs them: `:name`, its kind,
 the targets it uses and the paths it produces. It reads the file and runs nothing.

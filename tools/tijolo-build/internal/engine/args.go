@@ -11,12 +11,15 @@ import (
 )
 
 // usage is what tj prints for help, and after a mistake on the command line.
-const usage = `usage: tj build [--keep] [--no-cache] [:target ...]
+const usage = `usage: tj build [--keep] [--no-cache | --check-determinism] [:target ...]
                                           build the targets, with the targets they use (all of
                                           them by default); --keep leaves the worktrees of the
                                           actions and prints where they are; --no-cache runs
                                           every target, without the actions the cache
-                                          remembers (the outputs are still stored)
+                                          remembers (the outputs are still stored);
+                                          --check-determinism runs every target and fails
+                                          when its outputs are not the ones the cache
+                                          remembers for the same action
        tj resolve :target[:/path]         build the target, with the targets it uses, and print the
                                           key of its outputs, or of one file of them (the commands'
                                           output goes to standard error)
@@ -44,6 +47,9 @@ type command struct {
 	// noCache says that the actions in the cache are not used, neither looked
 	// up nor recorded: every target runs.
 	noCache bool
+	// checkDeterminism says that every target runs and its outputs are compared
+	// with what its action produced the last time. It does not go with noCache.
+	checkDeterminism bool
 	// file is the path of one file of the outputs of the target that resolve
 	// prints the key of; empty means all of them.
 	file string
@@ -69,7 +75,7 @@ func parseArgs(args []string) (command, error) {
 		return command{name: "list"}, nil
 	case "build":
 		var targets []string
-		keep, noCache := false, false
+		keep, noCache, check := false, false, false
 		for _, arg := range args[1:] {
 			switch {
 			case arg == "--keep":
@@ -77,6 +83,9 @@ func parseArgs(args []string) (command, error) {
 				continue
 			case arg == "--no-cache":
 				noCache = true
+				continue
+			case arg == "--check-determinism":
+				check = true
 				continue
 			case strings.HasPrefix(arg, "-"):
 				return command{}, usageErrorf("unknown option %q", arg)
@@ -87,7 +96,10 @@ func parseArgs(args []string) (command, error) {
 			}
 			targets = append(targets, name)
 		}
-		return command{name: "build", targets: targets, keep: keep, noCache: noCache}, nil
+		if noCache && check {
+			return command{}, usageErrorf("--no-cache and --check-determinism cannot be used together")
+		}
+		return command{name: "build", targets: targets, keep: keep, noCache: noCache, checkDeterminism: check}, nil
 	case "resolve":
 		if len(args) != 2 {
 			return command{}, usageErrorf("resolve takes exactly one label, like :app or :app:/bin/app")
@@ -106,6 +118,17 @@ func parseArgs(args []string) (command, error) {
 		}
 		return command{}, usageErrorf("unknown command %q", args[0])
 	}
+}
+
+// actions is what the cache does with the actions for this command.
+func (c command) actions() actionMode {
+	switch {
+	case c.noCache:
+		return skipActions
+	case c.checkDeterminism:
+		return checkActions
+	}
+	return useActions
 }
 
 // parseTarget reads a target as it is typed on the command line, and returns its

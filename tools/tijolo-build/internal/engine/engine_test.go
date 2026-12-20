@@ -284,6 +284,58 @@ func TestRun(t *testing.T) {
 		assert.Equal(t, map[actioncache.ActionKey]actioncache.Result{a: other}, actions.Actions(), "it did not write the record again")
 	})
 
+	t.Run("--check-determinism fails for a target whose outputs differ from the record, and records nothing", func(t *testing.T) {
+		RunSetup(t)
+		write(t, "a", "hello")
+		write(t, "tijolo-build.yml", "targets:\n"+
+			"  - {name: steady, kind: exec, inputs: [a], command: \"cp a s\", outputs: [s]}\n"+
+			"  - {name: moving, kind: exec, inputs: [a], command: \"echo $$ > m\", outputs: [m]}\n")
+		s, actions := fakes(t)
+		build := func(extra ...string) Result {
+			stderr.Reset()
+			return Run(context.Background(), Options{Dir: dir(), Args: append([]string{"build"}, extra...), TempDir: tempDir(), Store: s, Actions: actions, Env: env, Stdout: &stdout, Stderr: &stderr})
+		}
+
+		require.Equal(t, 0, build("--check-determinism").ExitCode, stderr.String())
+		assert.Contains(t, stderr.String(), "tj: target steady: no earlier record of this action: nothing to compare")
+		assert.Empty(t, actions.Actions(), "a check does not record")
+
+		require.Equal(t, 0, build().ExitCode, stderr.String())
+		recorded := actions.Actions()
+		require.Len(t, recorded, 2)
+
+		res := build("--check-determinism")
+
+		assert.Equal(t, 1, res.ExitCode)
+		assert.Contains(t, stderr.String(), "tj: target steady: same outputs as the last time this action ran")
+		assert.Contains(t, stderr.String(), "target moving is not deterministic")
+		assert.Contains(t, stderr.String(), "m: the content or the mode changed")
+		assert.Equal(t, recorded, actions.Actions(), "and the records are the ones the earlier build made")
+	})
+
+	t.Run("--check-determinism without a cache fails before anything runs, instead of checking nothing", func(t *testing.T) {
+		RunSetup(t)
+		write(t, "tijolo-build.yml", "targets:\n  - {name: app, kind: exec, command: \"touch ran\", outputs: [ran]}\n")
+		args = []string{"build", "--check-determinism"}
+
+		res := run()
+
+		assert.Equal(t, 1, res.ExitCode)
+		assert.Contains(t, stderr.String(), "--check-determinism needs a cache to compare with, and there is none")
+		assert.NoFileExists(t, filepath.Join(dir(), "tj-out", "app", "ran"), "nothing ran")
+	})
+
+	t.Run("--no-cache and --check-determinism together are a mistake of the command line", func(t *testing.T) {
+		RunSetup(t)
+		write(t, "tijolo-build.yml", "targets:\n  - {name: app, kind: exec, command: \"true\"}\n")
+		args = []string{"build", "--no-cache", "--check-determinism"}
+
+		res := run()
+
+		assert.Equal(t, 2, res.ExitCode)
+		assert.Contains(t, stderr.String(), "--no-cache and --check-determinism cannot be used together")
+	})
+
 	t.Run("a cache given as a store and an action cache is used in place of a directory", func(t *testing.T) {
 		RunSetup(t)
 		write(t, "a", "hello")

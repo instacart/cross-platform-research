@@ -26,28 +26,42 @@ var removeDeadErrHook = testhooks.NewErrHook()
 // made and not locked yet.
 const tmpMinAge = time.Minute
 
+// actionMode says what a cache does with the actions it remembers.
+type actionMode int
+
+const (
+	// useActions looks an action up before its target runs, and records it after.
+	useActions actionMode = iota
+	// skipActions neither looks actions up nor records them, so every target
+	// runs. The store is still used (tj build --no-cache).
+	skipActions
+	// checkActions does not look actions up and does not record them either:
+	// every target runs, and the outputs are compared with what the action
+	// produced the last time (tj build --check-determinism, see check).
+	checkActions
+)
+
 // cache is what the engine keeps between runs: the content of the outputs of the
 // targets that ran.
 type cache struct {
 	store store.Store
 	// actions remembers what each action produced, by the key of the action.
 	actions actioncache.ActionCache
-	// noActions says that the actions are not used: lookup finds nothing and record
-	// remembers nothing, so every target runs. The store is still used.
-	noActions bool
+	// mode says what is done with the actions (see actionMode).
+	mode actionMode
 }
 
-// newCache is the cache that keeps the blobs in s and the actions in a. With
-// noActions it does not use the actions (see cache.noActions).
-func newCache(s store.Store, a actioncache.ActionCache, noActions bool) *cache {
-	return &cache{store: s, actions: a, noActions: noActions}
+// newCache is the cache that keeps the blobs in s and the actions in a, and does
+// with the actions what mode says.
+func newCache(s store.Store, a actioncache.ActionCache, mode actionMode) *cache {
+	return &cache{store: s, actions: a, mode: mode}
 }
 
 // cacheOf is the cache the options ask for: the one made of o.Store and
 // o.Actions when they are given, or else the one in o.CacheDir (see openCache),
 // which is nil for no cache. Giving both ways, or only one of o.Store and
 // o.Actions, is an error.
-func cacheOf(o Options, noActions bool, now time.Time) (*cache, error) {
+func cacheOf(o Options, mode actionMode, now time.Time) (*cache, error) {
 	if (o.Store == nil) != (o.Actions == nil) {
 		return nil, merrors.Errorf("Options.Store and Options.Actions go together: give both or neither")
 	}
@@ -55,17 +69,16 @@ func cacheOf(o Options, noActions bool, now time.Time) (*cache, error) {
 		if o.CacheDir != "" {
 			return nil, merrors.Errorf("Options.CacheDir cannot be given with Options.Store and Options.Actions")
 		}
-		return newCache(o.Store, o.Actions, noActions), nil
+		return newCache(o.Store, o.Actions, mode), nil
 	}
-	return openCache(o.CacheDir, noActions, o.Stderr, now), nil
+	return openCache(o.CacheDir, mode, o.Stderr, now), nil
 }
 
 // openCache opens the cache in dir (Options.CacheDir), and removes the leftovers
 // of writers that were killed, in the store and in the action cache (said on
 // stderr when that fails: it is not a reason to stop). An empty dir means no
-// cache, and it returns nil. With noActions the cache does not use the actions
-// (see cache.noActions).
-func openCache(dir string, noActions bool, stderr io.Writer, now time.Time) *cache {
+// cache, and it returns nil. The cache does with the actions what mode says.
+func openCache(dir string, mode actionMode, stderr io.Writer, now time.Time) *cache {
 	if dir == "" {
 		return nil
 	}
@@ -77,7 +90,7 @@ func openCache(dir string, noActions bool, stderr io.Writer, now time.Time) *cac
 			fmt.Fprintf(stderr, "tj: cannot clean up %s: %v\n", tmp, err)
 		}
 	}
-	return newCache(files, actions, noActions)
+	return newCache(files, actions, mode)
 }
 
 // keepOutputs puts the outputs of a target in the store: the files, which are in
@@ -120,9 +133,9 @@ func (c *cache) keepFile(file string, m manifest.Manifest, path string) error {
 // record remembers that the action a produced the outputs m. The outputs must be
 // in the store already (see keepOutputs), so that a record never names what is
 // not there. A nil cache records nothing, and neither does one that does not use
-// the actions.
+// the actions (any mode but useActions).
 func (c *cache) record(a actioncache.ActionKey, m manifest.Manifest) error {
-	if c == nil || c.noActions {
+	if c == nil || c.mode != useActions {
 		return nil
 	}
 	k, err := m.Key()

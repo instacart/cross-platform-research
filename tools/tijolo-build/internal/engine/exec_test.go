@@ -40,7 +40,7 @@ func inRunDirKey(ctx context.Context, o Options, t Target) (manifest.Manifest, e
 		return manifest.Manifest{}, err
 	}
 	defer func() { _ = rd.close() }()
-	if rd.cache, err = cacheOf(o /* noActions= */, false, time.Now()); err != nil {
+	if rd.cache, err = cacheOf(o, useActions, time.Now()); err != nil {
 		return manifest.Manifest{}, err
 	}
 	return runExec(ctx, o, rd, t)

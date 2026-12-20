@@ -62,7 +62,7 @@ func TestCache(t *testing.T) {
 	now := time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC)
 
 	t.Run("no directory means no cache", func(t *testing.T) {
-		assert.Nil(t, openCache("" /* noActions= */, false, io.Discard, now))
+		assert.Nil(t, openCache("", useActions, io.Discard, now))
 	})
 
 	t.Run("a cache that is nil keeps nothing", func(t *testing.T) {
@@ -85,7 +85,7 @@ func TestCache(t *testing.T) {
 		}
 		var stderr bytes.Buffer
 
-		c := openCache(dir /* noActions= */, false, &stderr, now)
+		c := openCache(dir, useActions, &stderr, now)
 
 		require.NotNil(t, c)
 		for _, sub := range []string{"store", "actions"} {
@@ -95,9 +95,10 @@ func TestCache(t *testing.T) {
 		assert.Empty(t, stderr.String())
 	})
 
-	t.Run("a cache can be opened without the actions", func(t *testing.T) {
-		assert.True(t, openCache(t.TempDir() /* noActions= */, true, io.Discard, now).noActions)
-		assert.False(t, openCache(t.TempDir() /* noActions= */, false, io.Discard, now).noActions)
+	t.Run("a cache can be opened to use the actions, to skip them or to check them", func(t *testing.T) {
+		assert.Equal(t, skipActions, openCache(t.TempDir(), skipActions, io.Discard, now).mode)
+		assert.Equal(t, useActions, openCache(t.TempDir(), useActions, io.Discard, now).mode)
+		assert.Equal(t, checkActions, openCache(t.TempDir(), checkActions, io.Discard, now).mode)
 	})
 
 	t.Run("a failing cleanup is said on stderr and does not stop the cache or the other cleanup", func(t *testing.T) {
@@ -105,7 +106,7 @@ func TestCache(t *testing.T) {
 		removeDeadErrHook.WithError(errors.New("disk trouble")).SetupInTest(t)
 		var stderr bytes.Buffer
 
-		c := openCache(dir /* noActions= */, false, &stderr, now)
+		c := openCache(dir, useActions, &stderr, now)
 
 		require.NotNil(t, c)
 		assert.Contains(t, stderr.String(), "tj: cannot clean up "+filepath.Join(dir, "store", "tmp"))
@@ -120,7 +121,7 @@ func TestCache(t *testing.T) {
 
 	t.Run("a cache that does not use the actions records nothing", func(t *testing.T) {
 		_, actions := fakes(t)
-		c := newCache(nil, actions /* noActions= */, true)
+		c := newCache(nil, actions, skipActions)
 
 		require.NoError(t, c.record(actioncache.ActionKey{1}, manifest.Manifest{Entries: map[string]key.Key{"a.txt": fileKey("alpha")}}))
 
@@ -129,7 +130,7 @@ func TestCache(t *testing.T) {
 
 	t.Run("record remembers the key of the outputs for the action", func(t *testing.T) {
 		_, actions := fakes(t)
-		c := newCache(nil, actions /* noActions= */, false)
+		c := newCache(nil, actions, useActions)
 		m := manifest.Manifest{Entries: map[string]key.Key{"a.txt": fileKey("alpha")}}
 		a := actioncache.ActionKey{1, 2, 3}
 
@@ -142,7 +143,7 @@ func TestCache(t *testing.T) {
 
 	t.Run("record reports outputs that have no key", func(t *testing.T) {
 		_, actions := fakes(t)
-		c := newCache(nil, actions /* noActions= */, false)
+		c := newCache(nil, actions, useActions)
 		bad := manifest.Manifest{Entries: map[string]key.Key{`a\b`: fileKey("x")}}
 
 		err := c.record(actioncache.ActionKey{1}, bad)
@@ -158,7 +159,7 @@ func TestCache(t *testing.T) {
 		require.NoError(t, os.WriteFile(filepath.Join(dir, "d", "b.txt"), []byte("beta"), 0o644))
 		m := manifest.Manifest{Entries: map[string]key.Key{"a.txt": fileKey("alpha"), "d/b.txt": fileKey("beta")}}
 		s, _ := fakes(t)
-		c := newCache(s, nil /* noActions= */, false)
+		c := newCache(s, nil, useActions)
 
 		require.NoError(t, c.keepOutputs(dir, m))
 
@@ -201,7 +202,7 @@ func TestCache(t *testing.T) {
 					require.NoError(t, os.WriteFile(filepath.Join(dir, tc.file), []byte("x"), 0o644))
 				}
 				s, _ := fakes(t)
-				c := newCache(failingStore{Store: s, fail: tc.fail}, nil /* noActions= */, false)
+				c := newCache(failingStore{Store: s, fail: tc.fail}, nil, useActions)
 
 				err := c.keepOutputs(dir, tc.m)
 

@@ -103,6 +103,26 @@ func TestArgs(t *testing.T) {
 			require.Error(t, err)
 		})
 
+		t.Run("--check-determinism is an option of build, and not of the other commands, and it does not go with --no-cache", func(t *testing.T) {
+			cmd, err := parseArgs([]string{"build", "--check-determinism", ":a"})
+			require.NoError(t, err)
+			assert.Equal(t, command{name: "build", targets: []string{"a"}, checkDeterminism: true}, cmd)
+
+			_, err = parseArgs([]string{"resolve", "--check-determinism"})
+			assert.ErrorContains(t, err, `unknown option "--check-determinism"`)
+
+			_, err = parseArgs([]string{"build", "--no-cache", "--check-determinism"})
+			assert.ErrorContains(t, err, "--no-cache and --check-determinism cannot be used together")
+			var usage *usageError
+			assert.ErrorAs(t, err, &usage)
+		})
+
+		t.Run("what the cache does with the actions follows the options", func(t *testing.T) {
+			assert.Equal(t, useActions, command{}.actions())
+			assert.Equal(t, skipActions, command{noCache: true}.actions())
+			assert.Equal(t, checkActions, command{checkDeterminism: true}.actions())
+		})
+
 		t.Run("--no-cache is an option of build, and not of the other commands", func(t *testing.T) {
 			cmd, err := parseArgs([]string{"build", "--no-cache", ":a", "--keep"})
 			require.NoError(t, err)
