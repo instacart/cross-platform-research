@@ -19,27 +19,11 @@ import (
 
 	. "github.com/instacart/go-testsetup/testsetup"
 
+	"github.com/instacart/cross-platform-research/tools/tijolo-build/internal/actioncache"
 	"github.com/instacart/cross-platform-research/tools/tijolo-build/internal/key"
 	"github.com/instacart/cross-platform-research/tools/tijolo-build/internal/manifest"
 	"github.com/instacart/cross-platform-research/tools/tijolo-build/internal/store"
 )
-
-// records lists the files of the records of the action cache in cacheDir.
-func records(t *testing.T, cacheDir string) []string {
-	t.Helper()
-	var files []string
-	err := filepath.WalkDir(filepath.Join(cacheDir, "actions", "records"), func(path string, d fs.DirEntry, err error) error {
-		if err == nil && !d.IsDir() {
-			files = append(files, path)
-		}
-		return err
-	})
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil
-	}
-	require.NoError(t, err)
-	return files
-}
 
 // inRunDir runs an exec target in a run directory of its own, removed afterwards.
 func inRunDir(ctx context.Context, o Options, t Target) error {
@@ -47,23 +31,26 @@ func inRunDir(ctx context.Context, o Options, t Target) error {
 	return err
 }
 
-// inRunDirKey is inRunDir, and returns the outputs of the target too.
+// inRunDirKey is inRunDir, and returns the outputs of the target too. The cache
+// is the one the options ask for (Store and Actions, or CacheDir), and none for
+// neither.
 func inRunDirKey(ctx context.Context, o Options, t Target) (manifest.Manifest, error) {
-	return inRunDirWith(ctx, o, t, nil)
-}
-
-// inRunDirWith is inRunDirKey, and lets a test change the cache that is opened.
-func inRunDirWith(ctx context.Context, o Options, t Target, change func(*cache)) (manifest.Manifest, error) {
 	rd, err := newRunDir(o.TempDir, false)
 	if err != nil {
 		return manifest.Manifest{}, err
 	}
 	defer func() { _ = rd.close() }()
-	rd.cache = openCache(o.CacheDir /* noActions= */, false, o.Stderr, time.Now())
-	if change != nil {
-		change(rd.cache)
+	if rd.cache, err = cacheOf(o /* noActions= */, false, time.Now()); err != nil {
+		return manifest.Manifest{}, err
 	}
 	return runExec(ctx, o, rd, t)
+}
+
+// unwritableActions is an action cache that cannot record anything.
+type unwritableActions struct{ actioncache.ActionCache }
+
+func (unwritableActions) Put(actioncache.ActionKey, actioncache.Result) error {
+	return errors.New("the records cannot be written")
 }
 
 func TestExec(t *testing.T) {
@@ -98,63 +85,60 @@ func TestExec(t *testing.T) {
 	t.Run("with a cache the action is recorded once the outputs are in the store", func(t *testing.T) {
 		RunSetup(t)
 		writeProject(t, "a", "hello")
-		cacheDir := filepath.Join(t.TempDir(), "cache")
+		s, actions := fakes(t)
 
-		m, err := inRunDirKey(context.Background(), Options{Dir: dir(), TempDir: tempDir(), CacheDir: cacheDir, Env: env, Stdout: &stdout, Stderr: &stderr},
+		m, err := inRunDirKey(context.Background(), Options{Dir: dir(), TempDir: tempDir(), Store: s, Actions: actions, Env: env, Stdout: &stdout, Stderr: &stderr},
 			Target{Name: "t", Kind: "exec", Spec: &execSpec{Base: Base{Name: "t", Kind: "exec"}, Inputs: []string{"a"}, Command: "cp a b", Outputs: []string{"b"}}})
 
 		require.NoError(t, err)
 		mk, err := m.Key()
 		require.NoError(t, err)
-		files := records(t, cacheDir)
-		require.Len(t, files, 1)
-		data, err := os.ReadFile(files[0])
-		require.NoError(t, err)
-		assert.Contains(t, string(data), `"outputs":"`+mk.String()+`"`)
-		has, err := store.NewFiles(filepath.Join(cacheDir, "store")).Has(mk)
-		require.NoError(t, err)
-		assert.True(t, has, "the manifest the record names is in the store")
+		recorded := actions.Actions()
+		require.Len(t, recorded, 1)
+		for _, result := range recorded {
+			assert.Equal(t, mk, result.Outputs)
+		}
+		assert.Contains(t, s.Keys(), mk, "the manifest the record names is in the store")
 	})
 
 	t.Run("the action has another record when its command, an input or the environment changes, and the same one when nothing does", func(t *testing.T) {
 		RunSetup(t)
 		writeProject(t, "a", "hello")
-		cacheDir := filepath.Join(t.TempDir(), "cache")
+		s, actions := fakes(t)
 		runWith := func(command string) {
 			t.Helper()
-			_, err := inRunDirKey(context.Background(), Options{Dir: dir(), TempDir: tempDir(), CacheDir: cacheDir, Env: env, Stdout: &stdout, Stderr: &stderr},
+			_, err := inRunDirKey(context.Background(), Options{Dir: dir(), TempDir: tempDir(), Store: s, Actions: actions, Env: env, Stdout: &stdout, Stderr: &stderr},
 				Target{Name: "t", Kind: "exec", Spec: &execSpec{Base: Base{Name: "t", Kind: "exec"}, Inputs: []string{"a"}, Command: command, Outputs: []string{"b"}}})
 			require.NoError(t, err)
 		}
 
 		runWith("cp a b")
 		runWith("cp a b")
-		assert.Len(t, records(t, cacheDir), 1, "the same action")
+		assert.Len(t, actions.Actions(), 1, "the same action")
 
 		runWith("cp a b # changed")
-		assert.Len(t, records(t, cacheDir), 2, "another command")
+		assert.Len(t, actions.Actions(), 2, "another command")
 
 		writeProject(t, "a", "changed")
 		runWith("cp a b")
-		assert.Len(t, records(t, cacheDir), 3, "another input")
+		assert.Len(t, actions.Actions(), 3, "another input")
 
 		env = append(env, "EXTRA=1")
 		runWith("cp a b")
-		assert.Len(t, records(t, cacheDir), 4, "another environment")
+		assert.Len(t, actions.Actions(), 4, "another environment")
 	})
 
 	t.Run("a record that cannot be written fails the target", func(t *testing.T) {
 		RunSetup(t)
 		writeProject(t, "a", "hello")
-		cacheDir := filepath.Join(t.TempDir(), "cache")
-		require.NoError(t, os.MkdirAll(filepath.Join(cacheDir, "actions"), 0o755))
-		require.NoError(t, os.WriteFile(filepath.Join(cacheDir, "actions", "tmp"), []byte("x"), 0o644), "a file where the directory of the temporary files should be")
+		s, actions := fakes(t)
 
-		err := inRunDir(context.Background(), Options{Dir: dir(), TempDir: tempDir(), CacheDir: cacheDir, Env: env, Stdout: &stdout, Stderr: &stderr},
+		err := inRunDir(context.Background(), Options{Dir: dir(), TempDir: tempDir(), Store: s, Actions: unwritableActions{actions}, Env: env, Stdout: &stdout, Stderr: &stderr},
 			Target{Name: "t", Kind: "exec", Spec: &execSpec{Base: Base{Name: "t", Kind: "exec"}, Inputs: []string{"a"}, Command: "cp a b", Outputs: []string{"b"}}})
 
 		require.Error(t, err)
-		assert.Contains(t, err.Error(), "target t: cannot record its action")
+		assert.ErrorContains(t, err, "target t: cannot record its action")
+		assert.ErrorContains(t, err, "the records cannot be written")
 	})
 
 	// A run of a target with a cache. The command appends "x\n" to a file every
@@ -173,17 +157,13 @@ func TestExec(t *testing.T) {
 		}
 		return len(parts) - 1
 	}
-	runCached := func(cacheDir, command string, outputs []string, change ...func(*cache)) (manifest.Manifest, error) {
-		var tweak func(*cache)
-		if len(change) > 0 {
-			tweak = change[0]
-		}
-		return inRunDirWith(context.Background(), Options{Dir: dir(), TempDir: tempDir(), CacheDir: cacheDir, Env: env, Stdout: &stdout, Stderr: &stderr},
-			Target{Name: "t", Kind: "exec", Spec: &execSpec{Base: Base{Name: "t", Kind: "exec"}, Inputs: []string{"a"}, Command: "echo x >> " + count() + "; " + command, Outputs: outputs}}, tweak)
+	runCached := func(s store.Store, actions actioncache.ActionCache, command string, outputs []string) (manifest.Manifest, error) {
+		return inRunDirKey(context.Background(), Options{Dir: dir(), TempDir: tempDir(), Store: s, Actions: actions, Env: env, Stdout: &stdout, Stderr: &stderr},
+			Target{Name: "t", Kind: "exec", Spec: &execSpec{Base: Base{Name: "t", Kind: "exec"}, Inputs: []string{"a"}, Command: "echo x >> " + count() + "; " + command, Outputs: outputs}})
 	}
-	cached := func(t *testing.T, cacheDir, command string, outputs []string, change ...func(*cache)) manifest.Manifest {
+	cached := func(t *testing.T, s store.Store, actions actioncache.ActionCache, command string, outputs []string) manifest.Manifest {
 		t.Helper()
-		m, err := runCached(cacheDir, command, outputs, change...)
+		m, err := runCached(s, actions, command, outputs)
 		require.NoError(t, err)
 		return m
 	}
@@ -191,11 +171,11 @@ func TestExec(t *testing.T) {
 	t.Run("an action that was answered before does not run again, and its outputs are the same", func(t *testing.T) {
 		RunSetup(t)
 		writeProject(t, "a", "hello")
-		cacheDir := filepath.Join(t.TempDir(), "cache")
+		s, actions := fakes(t)
 
-		first := cached(t, cacheDir, "cp a b; chmod +x b", []string{"b"})
+		first := cached(t, s, actions, "cp a b; chmod +x b", []string{"b"})
 		assert.Equal(t, 1, runCount(t))
-		second := cached(t, cacheDir, "cp a b; chmod +x b", []string{"b"})
+		second := cached(t, s, actions, "cp a b; chmod +x b", []string{"b"})
 
 		assert.Equal(t, 1, runCount(t), "the command ran once")
 		assert.Equal(t, first, second)
@@ -208,11 +188,11 @@ func TestExec(t *testing.T) {
 	t.Run("the outputs come back from the cache when tj-out was deleted", func(t *testing.T) {
 		RunSetup(t)
 		writeProject(t, "a", "hello")
-		cacheDir := filepath.Join(t.TempDir(), "cache")
-		cached(t, cacheDir, "cp a b", []string{"b"})
+		s, actions := fakes(t)
+		cached(t, s, actions, "cp a b", []string{"b"})
 		require.NoError(t, os.RemoveAll(filepath.Join(dir(), "tj-out")))
 
-		cached(t, cacheDir, "cp a b", []string{"b"})
+		cached(t, s, actions, "cp a b", []string{"b"})
 
 		assert.Equal(t, 1, runCount(t), "the command did not run again")
 		assert.Equal(t, "hello", output(t, "b"))
@@ -221,10 +201,10 @@ func TestExec(t *testing.T) {
 	t.Run("a target with no outputs is skipped too, and has no tj-out directory", func(t *testing.T) {
 		RunSetup(t)
 		writeProject(t, "a", "hello")
-		cacheDir := filepath.Join(t.TempDir(), "cache")
-		cached(t, cacheDir, "true", nil)
+		s, actions := fakes(t)
+		cached(t, s, actions, "true", nil)
 
-		cached(t, cacheDir, "true", nil)
+		cached(t, s, actions, "true", nil)
 
 		assert.Equal(t, 1, runCount(t))
 		assert.NoDirExists(t, filepath.Join(dir(), "tj-out", "t"))
@@ -233,29 +213,27 @@ func TestExec(t *testing.T) {
 	t.Run("a changed input or environment runs the command again", func(t *testing.T) {
 		RunSetup(t)
 		writeProject(t, "a", "hello")
-		cacheDir := filepath.Join(t.TempDir(), "cache")
-		cached(t, cacheDir, "cp a b", []string{"b"})
+		s, actions := fakes(t)
+		cached(t, s, actions, "cp a b", []string{"b"})
 
 		writeProject(t, "a", "changed")
-		cached(t, cacheDir, "cp a b", []string{"b"})
+		cached(t, s, actions, "cp a b", []string{"b"})
 		assert.Equal(t, 2, runCount(t), "another input")
 		assert.Equal(t, "changed", output(t, "b"))
 
 		env = append(env, "EXTRA=1")
-		cached(t, cacheDir, "cp a b", []string{"b"})
+		cached(t, s, actions, "cp a b", []string{"b"})
 		assert.Equal(t, 3, runCount(t), "another environment")
 	})
 
 	t.Run("a file that is no longer in the store makes the action run again", func(t *testing.T) {
 		RunSetup(t)
 		writeProject(t, "a", "hello")
-		cacheDir := filepath.Join(t.TempDir(), "cache")
-		cached(t, cacheDir, "cp a b", []string{"b"})
+		s, actions := fakes(t)
+		cached(t, s, actions, "cp a b", []string{"b"})
 		require.NoError(t, os.RemoveAll(filepath.Join(dir(), "tj-out")))
 
-		cached(t, cacheDir, "cp a b", []string{"b"}, func(c *cache) {
-			c.store = flakyStore{Store: c.store, hide: func(k key.Key) bool { return k == plainFile("hello") }}
-		})
+		cached(t, flakyStore{Store: s, hide: func(k key.Key) bool { return k == plainFile("hello") }}, actions, "cp a b", []string{"b"})
 
 		assert.Equal(t, 2, runCount(t), "a miss: the command ran")
 		assert.Equal(t, "hello", output(t, "b"))
@@ -264,12 +242,12 @@ func TestExec(t *testing.T) {
 	t.Run("outputs that cannot be restored fail the target and the command does not run", func(t *testing.T) {
 		RunSetup(t)
 		writeProject(t, "a", "hello")
-		cacheDir := filepath.Join(t.TempDir(), "cache")
-		cached(t, cacheDir, "cp a b", []string{"b"})
+		s, actions := fakes(t)
+		cached(t, s, actions, "cp a b", []string{"b"})
 		require.NoError(t, os.RemoveAll(filepath.Join(dir(), "tj-out")))
 		require.NoError(t, os.WriteFile(filepath.Join(dir(), "tj-out"), []byte("x"), 0o644), "a file where tj-out should be")
 
-		_, err := runCached(cacheDir, "cp a b", []string{"b"})
+		_, err := runCached(s, actions, "cp a b", []string{"b"})
 
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "target t: cannot restore its outputs")
@@ -279,12 +257,10 @@ func TestExec(t *testing.T) {
 	t.Run("a file that goes away between the lookup and the restore makes the action run again", func(t *testing.T) {
 		RunSetup(t)
 		writeProject(t, "a", "hello")
-		cacheDir := filepath.Join(t.TempDir(), "cache")
-		cached(t, cacheDir, "cp a b", []string{"b"})
+		s, actions := fakes(t)
+		cached(t, s, actions, "cp a b", []string{"b"})
 
-		m := cached(t, cacheDir, "cp a b", []string{"b"}, func(c *cache) {
-			c.store = flakyStore{Store: c.store, gone: func(k key.Key) bool { return k == plainFile("hello") }}
-		})
+		m := cached(t, flakyStore{Store: s, gone: func(k key.Key) bool { return k == plainFile("hello") }}, actions, "cp a b", []string{"b"})
 
 		assert.Equal(t, 2, runCount(t), "the command ran")
 		assert.Equal(t, plainFile("hello"), m.Entries["b"])
