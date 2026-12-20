@@ -617,6 +617,154 @@ func TestCasetest(t *testing.T) {
 		})
 	})
 
+	t.Run("RunCaseWarm", func(t *testing.T) {
+		caseDir := Let(t, func(t *testing.T) string { return t.TempDir() })
+		rec := Let(t, func(t *testing.T) *recorder { return &recorder{t: t} })
+		// runWith runs the case that copies a to b with the fake engine of a test, which
+		// is told which run it is (1 or 2), and returns the options of each run.
+		runWith := func(t *testing.T, engineFn func(call int, o engine.Options) engine.Result) []engine.Options {
+			t.Helper()
+			writeCase(t, caseDir(), map[string]string{"a": "hello\n"}, map[string]string{"b": "hello\n"})
+			var calls []engine.Options
+			RunCaseWarm(rec(), caseDir(), func(ctx context.Context, o engine.Options) engine.Result {
+				calls = append(calls, o)
+				return engineFn(len(calls), o)
+			})
+			return calls
+		}
+		copyAToB := func(_ int, o engine.Options) engine.Result { return engineCopyAToB(context.Background(), o) }
+
+		t.Run("runs the engine twice in the same directory, with the same cache, environment and temporary directory", func(t *testing.T) {
+			RunSetup(t)
+
+			calls := runWith(t, copyAToB)
+
+			require.Len(t, calls, 2)
+			assert.NotEmpty(t, calls[0].CacheDir)
+			assert.Equal(t, calls[0].CacheDir, calls[1].CacheDir)
+			assert.Equal(t, calls[0].Dir, calls[1].Dir)
+			assert.Equal(t, calls[0].TempDir, calls[1].TempDir)
+			assert.Equal(t, calls[0].Env, calls[1].Env)
+			assert.Empty(t, rec().errors)
+		})
+
+		t.Run("a second run that gives the same result, and prints nothing for a command, passes", func(t *testing.T) {
+			RunSetup(t)
+
+			runWith(t, func(call int, o engine.Options) engine.Result {
+				if call == 1 {
+					fmt.Fprintln(o.Stdout, "copy | running")
+				}
+				return engineCopyAToB(context.Background(), o)
+			})
+
+			assert.Empty(t, rec().errors)
+		})
+
+		t.Run("reports a second run that runs a command again after a first run that succeeded", func(t *testing.T) {
+			RunSetup(t)
+
+			runWith(t, func(_ int, o engine.Options) engine.Result {
+				fmt.Fprintln(o.Stderr, "copy | running")
+				return engineCopyAToB(context.Background(), o)
+			})
+
+			assert.Contains(t, rec().all(), `second run: the engine ran a command again`)
+			assert.Contains(t, rec().all(), `"copy | running"`)
+		})
+
+		t.Run("a command that runs again is not reported when the first run was expected to fail", func(t *testing.T) {
+			RunSetup(t)
+			writeTree(t, filepath.Join(caseDir(), "input"), map[string]string{"a": "hello\n"})
+			writeTree(t, caseDir(), map[string]string{"case.yml": "exit_code: 1\n"})
+
+			RunCaseWarm(rec(), caseDir(), func(_ context.Context, o engine.Options) engine.Result {
+				fmt.Fprintln(o.Stderr, "copy | failing")
+				return engine.Result{ExitCode: 1}
+			})
+
+			assert.Empty(t, rec().errors)
+		})
+
+		t.Run("reports a second run with another exit code", func(t *testing.T) {
+			RunSetup(t)
+
+			runWith(t, func(call int, o engine.Options) engine.Result {
+				if call == 2 {
+					return engine.Result{ExitCode: 1}
+				}
+				return engineCopyAToB(context.Background(), o)
+			})
+
+			assert.Contains(t, rec().all(), "second run: the engine exited with code 1, want 0 (as the first run)")
+		})
+
+		t.Run("reports files that the second run changes", func(t *testing.T) {
+			RunSetup(t)
+
+			runWith(t, func(call int, o engine.Options) engine.Result {
+				res := engineCopyAToB(context.Background(), o)
+				if call == 2 {
+					_ = os.Remove(filepath.Join(o.Dir, "b"))
+					_ = os.WriteFile(filepath.Join(o.Dir, "stray"), []byte("x"), 0o644)
+				}
+				return res
+			})
+
+			assert.Contains(t, rec().errors, "second run: missing file b")
+			assert.Contains(t, rec().errors, "second run: unexpected file stray: it is not an input and not listed in case.yml (list it in outputs_matching, or in ignore)")
+		})
+
+		t.Run("a first run that gave the wrong code is reported once, and the second run is compared with the first", func(t *testing.T) {
+			RunSetup(t)
+
+			runWith(t, func(_ int, o engine.Options) engine.Result {
+				_ = engineCopyAToB(context.Background(), o)
+				return engine.Result{ExitCode: 2}
+			})
+
+			require.Len(t, rec().errors, 1)
+			assert.Contains(t, rec().errors[0], "the engine exited with code 2, want 0")
+		})
+
+		t.Run("a case that cannot be run is reported once, and the engine does not run", func(t *testing.T) {
+			RunSetup(t)
+			calls := 0
+
+			RunCaseWarm(rec(), filepath.Join(t.TempDir(), "missing"), func(context.Context, engine.Options) engine.Result {
+				calls++
+				return engine.Result{}
+			})
+
+			assert.Equal(t, 0, calls)
+			assert.Len(t, rec().errors, 1)
+		})
+	})
+
+	t.Run("RunCasesWarm", func(t *testing.T) {
+		t.Run("runs every case twice", func(t *testing.T) {
+			dir := t.TempDir()
+			for _, name := range []string{"one", "two"} {
+				writeCase(t, filepath.Join(dir, name), map[string]string{"a": name}, map[string]string{"b": name})
+			}
+			var mu sync.Mutex
+			seen := map[string]int{}
+			t.Run("group", func(t *testing.T) {
+				RunCasesWarm(t, dir, func(ctx context.Context, o engine.Options) engine.Result {
+					a, err := os.ReadFile(filepath.Join(o.Dir, "a"))
+					if !assert.NoError(t, err) {
+						return engine.Result{ExitCode: 1}
+					}
+					mu.Lock()
+					seen[string(a)]++
+					mu.Unlock()
+					return engineCopyAToB(ctx, o)
+				})
+			})
+			assert.Equal(t, map[string]int{"one": 2, "two": 2}, seen)
+		})
+	})
+
 	t.Run("Discover", func(t *testing.T) {
 		dir := Let(t, func(t *testing.T) string { return t.TempDir() })
 

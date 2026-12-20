@@ -11,6 +11,10 @@
 // the run creates that is neither an input, nor listed in outputs_matching,
 // nor covered by ignore is an error too. The engine never runs on the case
 // itself: input/ is copied into a fresh temporary directory first.
+//
+// RunCases runs each case once, without a cache. RunCasesWarm runs it twice in
+// the same directory with a cache, cold and then warm, and checks that the
+// second run gives the same result without running a command again.
 package casetest
 
 import (
@@ -20,6 +24,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -94,6 +99,12 @@ func Discover(dir string) ([]string, error) {
 // go test -run 'TestName/case-name'.
 func RunCases(t *testing.T, dir string, run RunFunc) {
 	t.Helper()
+	runCasesWith(t, dir, run, RunCase)
+}
+
+// runCasesWith is RunCases with the function that runs one case.
+func runCasesWith(t *testing.T, dir string, run RunFunc, runOne func(T, string, RunFunc)) {
+	t.Helper()
 	names, err := Discover(dir)
 	if err != nil {
 		errorf := reportErrorfHook.Apply(t.Errorf)
@@ -103,7 +114,7 @@ func RunCases(t *testing.T, dir string, run RunFunc) {
 	for _, name := range names {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			RunCase(t, filepath.Join(dir, name), run)
+			runOne(t, filepath.Join(dir, name), run)
 		})
 	}
 }
@@ -111,7 +122,18 @@ func RunCases(t *testing.T, dir string, run RunFunc) {
 // RunCase runs the case in caseDir: it reads case.yml, copies
 // caseDir/input to a temporary directory, runs the engine there and checks
 // the result against case.yml. Problems are reported with t.Errorf.
-func RunCase(t T, caseDir string, run RunFunc) {
+func RunCase(t T, caseDir string, run RunFunc) { runCase(t, caseDir, run, false) }
+
+// RunCaseWarm is RunCase with a cache directory, and a second run. The engine
+// is run twice in the same directory, with the same cache, environment and
+// temporary directory: cold, and then warm. The first run is checked as
+// RunCase does. The second must give the same exit code and the same files,
+// and when the first run succeeded it must not have run a command again (every
+// target is answered by the cache): none of the lines the engine prints for a
+// command, "name | text", may be in its output.
+func RunCaseWarm(t T, caseDir string, run RunFunc) { runCase(t, caseDir, run, true) }
+
+func runCase(t T, caseDir string, run RunFunc, warm bool) {
 	t.Helper()
 	inputDir := filepath.Join(caseDir, "input")
 	outputDir := filepath.Join(caseDir, "output")
@@ -137,8 +159,13 @@ func RunCase(t T, caseDir string, run RunFunc) {
 		return
 	}
 
+	opts := engine.Options{Dir: workDir, Args: c.Args, TempDir: t.TempDir(), Env: controlledEnv(t.TempDir())}
+	if warm {
+		opts.CacheDir = t.TempDir()
+	}
 	var stdout, stderr bytes.Buffer
-	res := run(context.Background(), engine.Options{Dir: workDir, Args: c.Args, TempDir: t.TempDir(), Env: controlledEnv(t.TempDir()), Stdout: &stdout, Stderr: &stderr})
+	opts.Stdout, opts.Stderr = &stdout, &stderr
+	res := run(context.Background(), opts)
 	wantCode := 0
 	if c.ExitCode != nil {
 		wantCode = *c.ExitCode
@@ -151,18 +178,74 @@ func RunCase(t T, caseDir string, run RunFunc) {
 	}
 	checkText(t, "stdout", c.Stdout, gotStdout)
 	checkText(t, "stderr", c.Stderr, gotStderr)
+	checkFiles(t, c, inputDir, outputDir, workDir)
+	if hasOutputDir {
+		checkNoUnusedGoldens(t, outputDir, listedOf(c))
+	}
+	if warm {
+		checkWarmRun(t, c, res.ExitCode, run, opts, inputDir, outputDir, workDir)
+	}
+}
 
-	checkInputsUnchanged(t, inputDir, workDir)
-
+// listedOf is the set of the paths that c lists in outputs_matching.
+func listedOf(c Case) map[string]bool {
 	listed := map[string]bool{}
 	for _, rel := range c.OutputsMatching {
 		listed[rel] = true
+	}
+	return listed
+}
+
+// checkFiles checks the project directory after a run: the inputs are as they
+// were, every listed output has the content of its golden file, and no file
+// is there that nobody listed.
+func checkFiles(t T, c Case, inputDir, outputDir, workDir string) {
+	t.Helper()
+	checkInputsUnchanged(t, inputDir, workDir)
+	for _, rel := range c.OutputsMatching {
 		checkOutput(t, outputDir, workDir, rel)
 	}
-	checkNoUnexpectedFiles(t, inputDir, workDir, listed, append(slices.Clone(c.Ignore), alwaysIgnored...))
-	if hasOutputDir {
-		checkNoUnusedGoldens(t, outputDir, listed)
+	checkNoUnexpectedFiles(t, inputDir, workDir, listedOf(c), append(slices.Clone(c.Ignore), alwaysIgnored...))
+}
+
+// commandLine is a line that the engine prints for the output of a command:
+// the name of the target, a bar and the text.
+var commandLine = regexp.MustCompile(`(?m)^[A-Za-z0-9_-]+ \| .*$`)
+
+// secondRun is a T that says, in every problem it reports, that it was found by
+// the second run, so that a problem of the first run that is still there is not
+// taken for one of the cache.
+type secondRun struct{ T }
+
+func (s secondRun) Errorf(format string, args ...any) {
+	s.T.Errorf("second run: "+format, args...)
+}
+
+// checkWarmRun runs the engine a second time with the same options (so the same
+// cache, environment and temporary directory) and checks it: the same exit code
+// as the first run (firstCode) and the same files, and, when the first run
+// succeeded, no command run again.
+func checkWarmRun(t T, c Case, firstCode int, run RunFunc, opts engine.Options, inputDir, outputDir, workDir string) {
+	t.Helper()
+	t = secondRun{t}
+	var stdout, stderr bytes.Buffer
+	opts.Stdout, opts.Stderr = &stdout, &stderr
+	res := run(context.Background(), opts)
+	if res.ExitCode != firstCode {
+		t.Errorf("the engine exited with code %d, want %d (as the first run)\nstdout: %s\nstderr: %s", res.ExitCode, firstCode, stdout.String(), stderr.String())
 	}
+	if firstCode == 0 {
+		if line := commandLine.FindString(stdout.String() + "\n" + stderr.String()); line != "" {
+			t.Errorf("the engine ran a command again, although the first run succeeded and its cache was kept: %q", line)
+		}
+	}
+	checkFiles(t, c, inputDir, outputDir, workDir)
+}
+
+// RunCasesWarm is RunCases that runs each case with RunCaseWarm.
+func RunCasesWarm(t *testing.T, dir string, run RunFunc) {
+	t.Helper()
+	runCasesWith(t, dir, run, RunCaseWarm)
 }
 
 // checkNoUnusedGoldens reports every golden file of outputDir that case.yml
