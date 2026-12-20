@@ -333,9 +333,7 @@ func TestRestore(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, "#!/bin/sh\n", string(data))
 		assert.NoFileExists(t, filepath.Join(project, "tj-out", "t", "old"))
-		left, err := os.ReadDir(filepath.Join(project, "tj-out", ".tmp"))
-		require.NoError(t, err)
-		assert.Empty(t, left, "the staging directory and the lock file are gone")
+		assert.Empty(t, stagingLeftovers(t, project), "the staging directory and the lock file are gone")
 	})
 
 	t.Run("restoreTarget of a target with no declared outputs leaves no tj-out directory for it", func(t *testing.T) {
@@ -362,9 +360,7 @@ func TestRestore(t *testing.T) {
 
 		require.ErrorIs(t, err, store.ErrNotFound)
 		assert.FileExists(t, filepath.Join(project, "tj-out", "t", "old"))
-		left, err := os.ReadDir(filepath.Join(project, "tj-out", ".tmp"))
-		require.NoError(t, err)
-		assert.Empty(t, left, "no staging directory and no lock file is left")
+		assert.Empty(t, stagingLeftovers(t, project), "no staging directory and no lock file is left")
 	})
 
 	t.Run("restoreTarget reports a tj-out it cannot make", func(t *testing.T) {

@@ -384,12 +384,8 @@ func TestExec(t *testing.T) {
 		got, err := os.ReadFile(filepath.Join(dir(), "tj-out", ".gitignore"))
 		require.NoError(t, err)
 		assert.Equal(t, "*\n", string(got))
-		entries, err := os.ReadDir(filepath.Join(dir(), "tj-out"))
-		require.NoError(t, err)
-		assert.Len(t, entries, 2, "the ignore file and the directory of the staging directories")
-		left, err := os.ReadDir(filepath.Join(dir(), "tj-out", ".tmp"))
-		require.NoError(t, err)
-		assert.Empty(t, left, "no staging directory and no lock file is left")
+		assert.Empty(t, outputDirs(t, dir()), "no directory of outputs: the target failed")
+		assert.Empty(t, stagingLeftovers(t, dir()), "no staging directory and no lock file is left")
 	})
 
 	t.Run("a run replaces what an earlier run left in tj-out", func(t *testing.T) {
@@ -521,16 +517,8 @@ func TestExec(t *testing.T) {
 		assert.Contains(t, err.Error(), "declared output two was not created")
 		assert.Equal(t, "old\n", output(t, "old"))
 		assert.NoFileExists(t, filepath.Join(dir(), "tj-out", "t", "one"))
-		entries, readErr := os.ReadDir(filepath.Join(dir(), "tj-out"))
-		require.NoError(t, readErr)
-		var names []string
-		for _, e := range entries {
-			names = append(names, e.Name())
-		}
-		assert.ElementsMatch(t, []string{".gitignore", ".tmp", "t"}, names)
-		left, err := os.ReadDir(filepath.Join(dir(), "tj-out", ".tmp"))
-		require.NoError(t, err)
-		assert.Empty(t, left, "no staging directory and no lock file is left")
+		assert.Equal(t, []string{"t"}, outputDirs(t, dir()))
+		assert.Empty(t, stagingLeftovers(t, dir()), "no staging directory and no lock file is left")
 	})
 
 	t.Run("symlinks are rejected, also as the declared path itself and on the way to it", func(t *testing.T) {

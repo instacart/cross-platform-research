@@ -96,6 +96,16 @@ func TestWorktree(t *testing.T) {
 		t.Cleanup(func() { _ = os.Chmod(path, 0o755) })
 	}
 
+	// lockFile is the lock file of the target in the staging directory of the
+	// project; its staging directory is stagingOf of it.
+	lockFile := func(target string) string { return filepath.Join(stagingDir(project()), target) }
+
+	// makeLockFile makes the lock file of the target, which nobody holds.
+	makeLockFile := func(t *testing.T, target string) {
+		t.Helper()
+		write(t, stagingDir(project()), target, "")
+	}
+
 	t.Run("newRunDir", func(t *testing.T) {
 		t.Run("makes a private directory with a marker that holds the process id", func(t *testing.T) {
 			RunSetup(t)
@@ -721,13 +731,12 @@ func TestWorktree(t *testing.T) {
 			require.NoError(t, os.Chmod(out(), 0o755))
 			write(t, out(), ".gitignore", "*\n")
 			require.NoError(t, os.Chmod(out(), 0o555))
-			assertDenied(t, errOf(extractOutputs(context.Background(), io.Discard, worktree(), project(), "t", []string{"f"}, nil)), ".tmp") // the directory of the staging directories
+			assertDenied(t, errOf(extractOutputs(context.Background(), io.Discard, worktree(), project(), "t", []string{"f"}, nil)), filepath.Base(stagingDir(project()))) // the directory of the staging directories
 			got, err := os.ReadFile(filepath.Join(out(), ".gitignore"))
 			require.NoError(t, err)
 			assert.Equal(t, "*\n", string(got))
-			entries, err := os.ReadDir(out())
-			require.NoError(t, err)
-			assert.Len(t, entries, 1, "no staging directory")
+			assert.NoDirExists(t, stagingDir(project()), "no staging directory")
+			assert.Empty(t, outputDirs(t, project()))
 		})
 
 		t.Run("an output with something that cannot be read is an error", func(t *testing.T) {
@@ -761,16 +770,8 @@ func TestWorktree(t *testing.T) {
 
 			assertDenied(t, err, "ro")
 			assert.FileExists(t, filepath.Join(out(), "t", "ro", "old"))
-			entries, readErr := os.ReadDir(out())
-			require.NoError(t, readErr)
-			var names []string
-			for _, e := range entries {
-				names = append(names, e.Name())
-			}
-			assert.ElementsMatch(t, []string{".gitignore", ".tmp", "t"}, names)
-			left, err := os.ReadDir(filepath.Join(out(), ".tmp"))
-			require.NoError(t, err)
-			assert.Empty(t, left, "the staging directory and the lock file were cleaned up")
+			assert.Equal(t, []string{"t"}, outputDirs(t, project()))
+			assert.Empty(t, stagingLeftovers(t, project()), "the staging directory and the lock file were cleaned up")
 		})
 
 		t.Run("two outputs that give the same file are an error, as a safety net behind the config check", func(t *testing.T) {
@@ -798,23 +799,23 @@ func TestWorktree(t *testing.T) {
 		t.Run("a staging directory that a killed writer left is removed when the lock is taken", func(t *testing.T) {
 			RunSetup(t)
 			write(t, worktree(), "f", "new")
-			write(t, out(), ".tmp/t.d/junk", "left by a killed writer")
-			write(t, out(), ".tmp/t", "") // its lock file, which nobody holds
+			write(t, stagingOf(lockFile("t")), "junk", "left by a killed writer")
+			makeLockFile(t, "t") // its lock file, which nobody holds
 
 			m, err := extractOutputs(context.Background(), io.Discard, worktree(), project(), "t", []string{"f"}, nil)
 
 			require.NoError(t, err)
 			assert.Len(t, m.Entries, 1)
 			assert.Equal(t, []string{"f"}, dirNames(t, filepath.Join(out(), "t")))
-			assert.Empty(t, dirNames(t, filepath.Join(out(), ".tmp")))
+			assert.Empty(t, stagingLeftovers(t, project()))
 		})
 
 		t.Run("a staging directory that cannot be removed is an error, and the old outputs stay", func(t *testing.T) {
 			RunSetup(t)
 			write(t, worktree(), "f", "new")
 			write(t, out(), "t/old", "old")
-			write(t, out(), ".tmp/t.d/ro/x", "x")
-			lock(t, filepath.Join(out(), ".tmp", "t.d", "ro"), 0o555)
+			write(t, stagingOf(lockFile("t")), "ro/x", "x")
+			lock(t, filepath.Join(stagingOf(lockFile("t")), "ro"), 0o555)
 
 			_, err := extractOutputs(context.Background(), io.Discard, worktree(), project(), "t", []string{"f"}, nil)
 
@@ -831,7 +832,7 @@ func TestWorktree(t *testing.T) {
 
 			require.Error(t, err)
 			assert.Contains(t, err.Error(), "boom")
-			assert.NoFileExists(t, filepath.Join(out(), ".tmp", "t"), "the lock file is gone")
+			assert.NoFileExists(t, lockFile("t"), "the lock file is gone")
 		})
 
 		t.Run("a context that is done stops the work, and the old outputs stay", func(t *testing.T) {
@@ -846,7 +847,7 @@ func TestWorktree(t *testing.T) {
 			require.ErrorIs(t, err, context.Canceled)
 			assert.FileExists(t, filepath.Join(out(), "t", "old"))
 			assert.NoFileExists(t, filepath.Join(out(), "t", "f"))
-			assert.Empty(t, dirNames(t, filepath.Join(out(), ".tmp")))
+			assert.Empty(t, stagingLeftovers(t, project()))
 		})
 
 		t.Run("a context that is done once the outputs are collected stops before they replace the old ones", func(t *testing.T) {
@@ -861,7 +862,7 @@ func TestWorktree(t *testing.T) {
 			require.ErrorIs(t, err, context.Canceled)
 			assert.FileExists(t, filepath.Join(out(), "t", "old"))
 			assert.NoFileExists(t, filepath.Join(out(), "t", "f"))
-			assert.Empty(t, dirNames(t, filepath.Join(out(), ".tmp")))
+			assert.Empty(t, stagingLeftovers(t, project()))
 		})
 
 		t.Run("a writer of the same target takes the lock first: the next one waits, and gives up when its context is done", func(t *testing.T) {
@@ -903,9 +904,9 @@ func TestWorktree(t *testing.T) {
 
 		t.Run("removes the staging directories and the lock files that nobody holds, and keeps those of a writer that is alive", func(t *testing.T) {
 			RunSetup(t)
-			write(t, project(), "tj-out/.tmp/dead", "")
-			write(t, project(), "tj-out/.tmp/dead.d/x", "x")
-			write(t, project(), "tj-out/.tmp/live.d/y", "y")
+			makeLockFile(t, "dead")
+			write(t, stagingOf(lockFile("dead")), "x", "x")
+			write(t, stagingOf(lockFile("live")), "y", "y")
 			inside, release := make(chan struct{}), make(chan struct{})
 			var once sync.Once
 			letGo := func() { once.Do(func() { close(release) }) }
@@ -922,7 +923,7 @@ func TestWorktree(t *testing.T) {
 
 			cleanStaging(project(), &stderr, later())
 
-			assert.ElementsMatch(t, []string{"live", "live.d"}, dirNames(t, filepath.Join(project(), "tj-out", ".tmp")))
+			assert.ElementsMatch(t, []string{"live", filepath.Base(stagingOf(lockFile("live")))}, stagingLeftovers(t, project()))
 			assert.Empty(t, stderr.String())
 			letGo()
 			require.NoError(t, <-held)
@@ -938,12 +939,12 @@ func TestWorktree(t *testing.T) {
 
 		t.Run("says on stderr what it could not clean up, and goes on", func(t *testing.T) {
 			RunSetup(t)
-			write(t, project(), "tj-out/.tmp/dead", "")
+			makeLockFile(t, "dead")
 			removeDeadErrHook.WithError(errors.New("disk trouble")).SetupInTest(t)
 
 			cleanStaging(project(), &stderr, later())
 
-			assert.Contains(t, stderr.String(), "tj: cannot clean up "+filepath.Join(project(), "tj-out", ".tmp")+": disk trouble")
+			assert.Contains(t, stderr.String(), "tj: cannot clean up "+stagingDir(project())+": disk trouble")
 		})
 	})
 }

@@ -325,17 +325,18 @@ func TestRun(t *testing.T) {
 	t.Run("a build removes the staging directories that killed processes left, and their lock files", func(t *testing.T) {
 		RunSetup(t)
 		write(t, "tijolo-build.yml", "targets:\n  - {name: app, kind: exec, command: \"true\"}\n")
-		require.NoError(t, os.MkdirAll(filepath.Join(dir(), "tj-out", ".tmp", "dead.d"), 0o755))
-		write(t, "tj-out/.tmp/dead", "")
-		write(t, "tj-out/.tmp/dead.d/x", "x")
+		dead := filepath.Join(stagingDir(dir()), "dead")
+		require.NoError(t, os.MkdirAll(stagingOf(dead), 0o755))
+		require.NoError(t, os.WriteFile(dead, nil, 0o644))
+		require.NoError(t, os.WriteFile(filepath.Join(stagingOf(dead), "x"), []byte("x"), 0o644))
 		old := time.Now().Add(-time.Hour)
-		require.NoError(t, os.Chtimes(filepath.Join(dir(), "tj-out", ".tmp", "dead"), old, old))
+		require.NoError(t, os.Chtimes(dead, old, old))
 
 		res := Run(context.Background(), Options{Dir: dir(), TempDir: tempDir(), Env: env, Stdout: &stdout, Stderr: &stderr})
 
 		assert.Equal(t, 0, res.ExitCode, stderr.String())
-		assert.NoFileExists(t, filepath.Join(dir(), "tj-out", ".tmp", "dead"))
-		assert.NoDirExists(t, filepath.Join(dir(), "tj-out", ".tmp", "dead.d"))
+		assert.NoFileExists(t, dead)
+		assert.NoDirExists(t, stagingOf(dead))
 	})
 
 	t.Run("a cache directory that cannot be used fails the target that needs it", func(t *testing.T) {
