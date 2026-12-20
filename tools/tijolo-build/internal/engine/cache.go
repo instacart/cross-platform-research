@@ -37,6 +37,29 @@ type cache struct {
 	noActions bool
 }
 
+// newCache is the cache that keeps the blobs in s and the actions in a. With
+// noActions it does not use the actions (see cache.noActions).
+func newCache(s store.Store, a actioncache.ActionCache, noActions bool) *cache {
+	return &cache{store: s, actions: a, noActions: noActions}
+}
+
+// cacheOf is the cache the options ask for: the one made of o.Store and
+// o.Actions when they are given, or else the one in o.CacheDir (see openCache),
+// which is nil for no cache. Giving both ways, or only one of o.Store and
+// o.Actions, is an error.
+func cacheOf(o Options, noActions bool, now time.Time) (*cache, error) {
+	if (o.Store == nil) != (o.Actions == nil) {
+		return nil, merrors.Errorf("Options.Store and Options.Actions go together: give both or neither")
+	}
+	if o.Store != nil {
+		if o.CacheDir != "" {
+			return nil, merrors.Errorf("Options.CacheDir cannot be given with Options.Store and Options.Actions")
+		}
+		return newCache(o.Store, o.Actions, noActions), nil
+	}
+	return openCache(o.CacheDir, noActions, o.Stderr, now), nil
+}
+
 // openCache opens the cache in dir (Options.CacheDir), and removes the leftovers
 // of writers that were killed, in the store and in the action cache (said on
 // stderr when that fails: it is not a reason to stop). An empty dir means no
@@ -54,7 +77,7 @@ func openCache(dir string, noActions bool, stderr io.Writer, now time.Time) *cac
 			fmt.Fprintf(stderr, "tj: cannot clean up %s: %v\n", tmp, err)
 		}
 	}
-	return &cache{store: files, actions: actions, noActions: noActions}
+	return newCache(files, actions, noActions)
 }
 
 // keepOutputs puts the outputs of a target in the store: the files, which are in

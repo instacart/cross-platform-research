@@ -40,6 +40,15 @@ func fileKey(data string) key.Key {
 	return key.Key{Domain: key.Det, Mode: key.File, Sum: sha256.Sum256([]byte(data))}
 }
 
+// fakes makes a store and an action cache that a test can look into (Keys and
+// Actions), kept in directories that are removed with the test.
+func fakes(t *testing.T) (*store.FakeStore, *actioncache.FakeActionCache) {
+	t.Helper()
+	dir := t.TempDir()
+	return store.NewFakeStore(store.NewFiles(filepath.Join(dir, "store"))),
+		actioncache.NewFakeActionCache(actioncache.NewFiles(filepath.Join(dir, "actions")))
+}
+
 // needCleanup skips the test on a system where leftovers are not cleaned up (the
 // files cannot be locked there, and the cleanup removes nothing).
 func needCleanup(t *testing.T) {
@@ -110,38 +119,36 @@ func TestCache(t *testing.T) {
 	})
 
 	t.Run("a cache that does not use the actions records nothing", func(t *testing.T) {
-		c := &cache{actions: actioncache.NewFiles(filepath.Join(t.TempDir(), "actions")), noActions: true}
-		a := actioncache.ActionKey{1}
+		_, actions := fakes(t)
+		c := newCache(nil, actions /* noActions= */, true)
 
-		require.NoError(t, c.record(a, manifest.Manifest{Entries: map[string]key.Key{"a.txt": fileKey("alpha")}}))
+		require.NoError(t, c.record(actioncache.ActionKey{1}, manifest.Manifest{Entries: map[string]key.Key{"a.txt": fileKey("alpha")}}))
 
-		_, err := c.actions.Get(a)
-		assert.ErrorIs(t, err, actioncache.ErrNotFound)
+		assert.Empty(t, actions.Actions())
 	})
 
 	t.Run("record remembers the key of the outputs for the action", func(t *testing.T) {
-		c := &cache{actions: actioncache.NewFiles(filepath.Join(t.TempDir(), "actions"))}
+		_, actions := fakes(t)
+		c := newCache(nil, actions /* noActions= */, false)
 		m := manifest.Manifest{Entries: map[string]key.Key{"a.txt": fileKey("alpha")}}
 		a := actioncache.ActionKey{1, 2, 3}
 
 		require.NoError(t, c.record(a, m))
 
-		got, err := c.actions.Get(a)
-		require.NoError(t, err)
 		want, err := m.Key()
 		require.NoError(t, err)
-		assert.Equal(t, want, got.Outputs)
+		assert.Equal(t, map[actioncache.ActionKey]actioncache.Result{a: {Outputs: want}}, actions.Actions())
 	})
 
 	t.Run("record reports outputs that have no key", func(t *testing.T) {
-		c := &cache{actions: actioncache.NewFiles(filepath.Join(t.TempDir(), "actions"))}
+		_, actions := fakes(t)
+		c := newCache(nil, actions /* noActions= */, false)
 		bad := manifest.Manifest{Entries: map[string]key.Key{`a\b`: fileKey("x")}}
 
 		err := c.record(actioncache.ActionKey{1}, bad)
 
 		assert.Error(t, err)
-		_, getErr := c.actions.Get(actioncache.ActionKey{1})
-		assert.ErrorIs(t, getErr, actioncache.ErrNotFound)
+		assert.Empty(t, actions.Actions())
 	})
 
 	t.Run("keepOutputs puts the files and the manifest in the store", func(t *testing.T) {
@@ -150,18 +157,15 @@ func TestCache(t *testing.T) {
 		require.NoError(t, os.WriteFile(filepath.Join(dir, "a.txt"), []byte("alpha"), 0o644))
 		require.NoError(t, os.WriteFile(filepath.Join(dir, "d", "b.txt"), []byte("beta"), 0o644))
 		m := manifest.Manifest{Entries: map[string]key.Key{"a.txt": fileKey("alpha"), "d/b.txt": fileKey("beta")}}
-		c := &cache{store: store.NewFiles(filepath.Join(t.TempDir(), "store"))}
+		s, _ := fakes(t)
+		c := newCache(s, nil /* noActions= */, false)
 
 		require.NoError(t, c.keepOutputs(dir, m))
 
-		for _, k := range m.Entries {
-			has, err := c.store.Has(k)
-			require.NoError(t, err)
-			assert.True(t, has, k.String())
-		}
 		mk, err := m.Key()
 		require.NoError(t, err)
-		r, err := c.store.Open(mk)
+		assert.ElementsMatch(t, []key.Key{fileKey("alpha"), fileKey("beta"), mk}, s.Keys(), "the files and the manifest")
+		r, err := s.Open(mk)
 		require.NoError(t, err)
 		defer r.Close()
 		got, err := io.ReadAll(r)
@@ -196,7 +200,8 @@ func TestCache(t *testing.T) {
 					}
 					require.NoError(t, os.WriteFile(filepath.Join(dir, tc.file), []byte("x"), 0o644))
 				}
-				c := &cache{store: failingStore{Store: store.NewFiles(filepath.Join(t.TempDir(), "store")), fail: tc.fail}}
+				s, _ := fakes(t)
+				c := newCache(failingStore{Store: s, fail: tc.fail}, nil /* noActions= */, false)
 
 				err := c.keepOutputs(dir, tc.m)
 

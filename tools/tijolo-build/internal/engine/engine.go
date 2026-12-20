@@ -13,7 +13,9 @@ import (
 
 	"github.com/instacart/go-merrors/merrors"
 
+	"github.com/instacart/cross-platform-research/tools/tijolo-build/internal/actioncache"
 	"github.com/instacart/cross-platform-research/tools/tijolo-build/internal/manifest"
+	"github.com/instacart/cross-platform-research/tools/tijolo-build/internal/store"
 )
 
 // Options is everything Run needs. Nothing is read from the process (no
@@ -30,6 +32,11 @@ type Options struct {
 	// CacheDir is the directory of the cache, where the outputs of the targets
 	// are kept between runs. Empty means no cache: nothing is kept.
 	CacheDir string
+	// Store and Actions are a cache that the caller made, in place of CacheDir: the
+	// blobs of the outputs are kept in Store, and the action of each target is
+	// recorded in Actions. They go together, and are not given with CacheDir.
+	Store   store.Store
+	Actions actioncache.ActionCache
 	// Env is the environment of the commands the engine runs, as a list of
 	// "KEY=value" strings. A nil Env means an empty environment: nothing is
 	// inherited from the process.
@@ -77,11 +84,15 @@ func Run(ctx context.Context, o Options) Result {
 	if err != nil {
 		return fail(o, err)
 	}
+	c, err := cacheOf(o /* noActions= */, cmd.noCache, time.Now())
+	if err != nil {
+		return fail(o, err)
+	}
 	rd, err := newRunDir(o.TempDir, cmd.keep)
 	if err != nil {
 		return fail(o, err)
 	}
-	rd.cache = openCache(o.CacheDir /* noActions= */, cmd.noCache, o.Stderr, time.Now())
+	rd.cache = c
 	cleanStaging(o.Dir, o.Stderr, time.Now())
 	res := Result{}
 	runOptions := o

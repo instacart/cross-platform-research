@@ -20,6 +20,7 @@ import (
 
 	. "github.com/instacart/go-testsetup/testsetup"
 
+	"github.com/instacart/cross-platform-research/tools/tijolo-build/internal/actioncache"
 	"github.com/instacart/cross-platform-research/tools/tijolo-build/internal/key"
 	"github.com/instacart/cross-platform-research/tools/tijolo-build/internal/manifest"
 	"github.com/instacart/cross-platform-research/tools/tijolo-build/internal/store"
@@ -240,9 +241,9 @@ func TestRun(t *testing.T) {
 		write(t, "a", "hello")
 		counter := filepath.Join(t.TempDir(), "count")
 		write(t, "tijolo-build.yml", "targets:\n  - {name: app, kind: exec, inputs: [a], command: \"echo x >> "+counter+"; cp a b\", outputs: [b]}\n")
-		cacheDir := filepath.Join(t.TempDir(), "cache")
+		s, actions := fakes(t)
 		build := func(extra ...string) Result {
-			return Run(context.Background(), Options{Dir: dir(), Args: append([]string{"build"}, extra...), TempDir: tempDir(), CacheDir: cacheDir, Env: env, Stdout: &stdout, Stderr: &stderr})
+			return Run(context.Background(), Options{Dir: dir(), Args: append([]string{"build"}, extra...), TempDir: tempDir(), Store: s, Actions: actions, Env: env, Stdout: &stdout, Stderr: &stderr})
 		}
 		runs := func() int {
 			data, err := os.ReadFile(counter)
@@ -254,10 +255,8 @@ func TestRun(t *testing.T) {
 
 		require.Equal(t, 0, res.ExitCode, stderr.String())
 		assert.Equal(t, 1, runs())
-		has, err := store.NewFiles(filepath.Join(cacheDir, "store")).Has(fileKey("hello"))
-		require.NoError(t, err)
-		assert.True(t, has, "the outputs are in the store")
-		assert.NoDirExists(t, filepath.Join(cacheDir, "actions"), "but no action was recorded")
+		assert.Contains(t, s.Keys(), fileKey("hello"), "the outputs are in the store")
+		assert.Empty(t, actions.Actions(), "but no action was recorded")
 		got, err := os.ReadFile(filepath.Join(dir(), "tj-out", "app", "b"))
 		require.NoError(t, err)
 		assert.Equal(t, "hello", string(got), "the outputs are still in tj-out")
@@ -265,19 +264,62 @@ func TestRun(t *testing.T) {
 		require.Equal(t, 0, build().ExitCode, stderr.String())
 		require.Equal(t, 0, build().ExitCode, stderr.String())
 		assert.Equal(t, 2, runs(), "with the cache, the second build did not run the command")
-		// Make the record say something else, so that using it or writing it again can be seen.
-		records, err := filepath.Glob(filepath.Join(cacheDir, "actions", "records", "*", "*.json"))
-		require.NoError(t, err)
-		require.Len(t, records, 1)
-		other := `{"format":"action/v1","outputs":"d:040000:` + strings.Repeat("0", 64) + `"}`
-		require.NoError(t, os.WriteFile(records[0], []byte(other), 0o644))
+		recorded := actions.Actions()
+		require.Len(t, recorded, 1)
+		var a actioncache.ActionKey
+		for k := range recorded {
+			a = k
+		}
 
 		require.Equal(t, 0, build("--no-cache").ExitCode, stderr.String())
 
-		assert.Equal(t, 3, runs(), "it ran although the action was recorded")
-		got, err = os.ReadFile(records[0])
-		require.NoError(t, err)
-		assert.Equal(t, other, string(got), "and it did not write the record again")
+		assert.Equal(t, 3, runs(), "it ran although a valid record of the action was there")
+		// Make the record say something else, so that writing it again can be seen.
+		other := actioncache.Result{Outputs: key.Key{Domain: key.Det, Mode: key.Fileset, Sum: [32]byte{1}}}
+		require.NoError(t, actions.Put(a, other))
+
+		require.Equal(t, 0, build("--no-cache").ExitCode, stderr.String())
+
+		assert.Equal(t, 4, runs())
+		assert.Equal(t, map[actioncache.ActionKey]actioncache.Result{a: other}, actions.Actions(), "it did not write the record again")
+	})
+
+	t.Run("a cache given as a store and an action cache is used in place of a directory", func(t *testing.T) {
+		RunSetup(t)
+		write(t, "a", "hello")
+		write(t, "tijolo-build.yml", "targets:\n  - {name: app, kind: exec, inputs: [a], command: \"cp a b\", outputs: [b]}\n")
+		s, actions := fakes(t)
+
+		res := Run(context.Background(), Options{Dir: dir(), TempDir: tempDir(), Store: s, Actions: actions, Env: env, Stdout: &stdout, Stderr: &stderr})
+
+		require.Equal(t, 0, res.ExitCode, stderr.String())
+		assert.Contains(t, s.Keys(), fileKey("hello"))
+		assert.Len(t, actions.Actions(), 1)
+	})
+
+	t.Run("a store without an action cache, or both with a directory, is a mistake of the caller", func(t *testing.T) {
+		RunSetup(t)
+		write(t, "tijolo-build.yml", "targets:\n  - {name: app, kind: exec, command: \"true\"}\n")
+		s, actions := fakes(t)
+		for name, tc := range map[string]struct {
+			o    Options
+			want string
+		}{
+			"a store alone":         {Options{Store: s}, "Options.Store and Options.Actions go together"},
+			"an action cache alone": {Options{Actions: actions}, "Options.Store and Options.Actions go together"},
+			"both and a directory":  {Options{Store: s, Actions: actions, CacheDir: t.TempDir()}, "Options.CacheDir cannot be given with"},
+		} {
+			t.Run(name, func(t *testing.T) {
+				stderr.Reset()
+				tc.o.Dir, tc.o.TempDir, tc.o.Env, tc.o.Stdout, tc.o.Stderr = dir(), tempDir(), env, &stdout, &stderr
+
+				res := Run(context.Background(), tc.o)
+
+				assert.Equal(t, 1, res.ExitCode)
+				assert.Contains(t, stderr.String(), tc.want)
+				assert.NoDirExists(t, filepath.Join(dir(), "tj-out"), "nothing ran")
+			})
+		}
 	})
 
 	t.Run("a build removes the staging directories that killed processes left, and their lock files", func(t *testing.T) {

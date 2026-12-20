@@ -84,18 +84,30 @@ func TestRestore(t *testing.T) {
 		return manifest.Manifest{Entries: map[string]key.Key{"a.txt": plainFile("alpha"), "bin/tool": tool}}
 	})
 	action := Let(t, func(t *testing.T) actioncache.ActionKey { return actioncache.ActionKey{7} })
-	// c has those outputs in its store and the action recorded.
-	c := Let(t, func(t *testing.T) *cache {
+	// files and actions have those outputs and the action recorded. A test that
+	// needs them to fail changes them with ModifyLet, before c is made from them.
+	seeded := Let(t, func(t *testing.T) struct {
+		files   store.Store
+		actions actioncache.ActionCache
+	} {
 		src := t.TempDir()
 		require.NoError(t, os.MkdirAll(filepath.Join(src, "bin"), 0o755))
 		require.NoError(t, os.WriteFile(filepath.Join(src, "a.txt"), []byte("alpha"), 0o644))
 		require.NoError(t, os.WriteFile(filepath.Join(src, "bin", "tool"), []byte("#!/bin/sh\n"), 0o755))
 		dir := t.TempDir()
-		c := &cache{store: store.NewFiles(filepath.Join(dir, "store")), actions: actioncache.NewFiles(filepath.Join(dir, "actions"))}
-		require.NoError(t, c.keepOutputs(src, m()))
-		require.NoError(t, c.record(action(), m()))
-		return c
+		files, actions := store.NewFiles(filepath.Join(dir, "store")), actioncache.NewFiles(filepath.Join(dir, "actions"))
+		seed := newCache(files, actions /* noActions= */, false)
+		require.NoError(t, seed.keepOutputs(src, m()))
+		require.NoError(t, seed.record(action(), m()))
+		return struct {
+			files   store.Store
+			actions actioncache.ActionCache
+		}{files, actions}
 	})
+	files := Let(t, func(t *testing.T) store.Store { return seeded().files })
+	actions := Let(t, func(t *testing.T) actioncache.ActionCache { return seeded().actions })
+	noActions := LetValue(t, false)
+	c := Let(t, func(t *testing.T) *cache { return newCache(files(), actions(), noActions()) })
 	manifestKey := func(t *testing.T) key.Key {
 		t.Helper()
 		k, err := m().Key()
@@ -104,10 +116,8 @@ func TestRestore(t *testing.T) {
 	}
 	// withStore wraps the store of c in a flakyStore built from the keys it needs.
 	withStore := func(t *testing.T, build func(t *testing.T, real store.Store) store.Store) {
-		ModifyLet(t, c, func(t *testing.T, super func() *cache) *cache {
-			cc := super()
-			cc.store = build(t, cc.store)
-			return cc
+		ModifyLet(t, files, func(t *testing.T, super func() store.Store) store.Store {
+			return build(t, super())
 		})
 	}
 
@@ -131,11 +141,10 @@ func TestRestore(t *testing.T) {
 	})
 
 	t.Run("lookup misses for a cache that does not use the actions, although the action is recorded", func(t *testing.T) {
+		ModifyLetValue(t, noActions, true)
 		RunSetup(t)
-		cc := c()
-		cc.noActions = true
 
-		_, ok, err := cc.lookup(action())
+		_, ok, err := c().lookup(action())
 
 		require.NoError(t, err)
 		assert.False(t, ok)
@@ -176,10 +185,8 @@ func TestRestore(t *testing.T) {
 	})
 
 	t.Run("lookup reports a record that cannot be read", func(t *testing.T) {
-		ModifyLet(t, c, func(t *testing.T, super func() *cache) *cache {
-			cc := super()
-			cc.actions = failingActions{cc.actions}
-			return cc
+		ModifyLet(t, actions, func(t *testing.T, super func() actioncache.ActionCache) actioncache.ActionCache {
+			return failingActions{super()}
 		})
 		RunSetup(t)
 
@@ -240,9 +247,9 @@ func TestRestore(t *testing.T) {
 		RunSetup(t)
 		junk := []byte("this is not a manifest")
 		jk := key.Key{Domain: key.Det, Mode: key.Fileset, Sum: sha256.Sum256(junk)}
-		require.NoError(t, c().store.Put(jk, bytes.NewReader(junk)))
+		require.NoError(t, files().Put(jk, bytes.NewReader(junk)))
 		other := actioncache.ActionKey{9}
-		require.NoError(t, c().actions.Put(other, actioncache.Result{Outputs: jk}))
+		require.NoError(t, actions().Put(other, actioncache.Result{Outputs: jk}))
 
 		_, ok, err := c().lookup(other)
 
