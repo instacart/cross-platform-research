@@ -61,16 +61,6 @@ func needCleanup(t *testing.T) {
 func TestCache(t *testing.T) {
 	now := time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC)
 
-	t.Run("no directory means no cache", func(t *testing.T) {
-		assert.Nil(t, openCache("", useActions, io.Discard, now))
-	})
-
-	t.Run("a cache that is nil keeps nothing", func(t *testing.T) {
-		var c *cache
-
-		assert.NoError(t, c.keepOutputs(t.TempDir(), manifest.Manifest{Entries: map[string]key.Key{"missing": fileKey("x")}}))
-	})
-
 	t.Run("opening removes the leftovers of writers that were killed, in the store and in the action cache, and only those", func(t *testing.T) {
 		needCleanup(t)
 		dir := t.TempDir()
@@ -111,12 +101,6 @@ func TestCache(t *testing.T) {
 		require.NotNil(t, c)
 		assert.Contains(t, stderr.String(), "tj: cannot clean up "+filepath.Join(dir, "store", "tmp"))
 		assert.Contains(t, stderr.String(), "tj: cannot clean up "+filepath.Join(dir, "actions", "tmp"))
-	})
-
-	t.Run("a cache that is nil records nothing", func(t *testing.T) {
-		var c *cache
-
-		assert.NoError(t, c.record(actioncache.ActionKey{}, manifest.Manifest{Entries: map[string]key.Key{"a\\b": fileKey("x")}}))
 	})
 
 	t.Run("a cache that does not use the actions records nothing", func(t *testing.T) {

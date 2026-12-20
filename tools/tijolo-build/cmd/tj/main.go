@@ -5,12 +5,12 @@ package main
 import (
 	"context"
 	"fmt"
-	"io"
 	"os"
 	"os/signal"
 	"path/filepath"
 	"syscall"
 
+	"github.com/instacart/go-merrors/merrors"
 	"github.com/instacart/go-testhooks/testhooks"
 
 	"github.com/instacart/cross-platform-research/tools/tijolo-build/internal/engine"
@@ -29,20 +29,25 @@ func main() {
 	signal.Notify(signals, os.Interrupt, syscall.SIGTERM)
 	ctx, kill := signalContexts(signals, signal.Stop)
 	// The project is the current directory.
-	res := run(ctx, engine.Options{Dir: ".", Args: os.Args[1:], TempDir: os.TempDir(), CacheDir: cacheDir(os.Stderr), Env: os.Environ(), Stdout: os.Stdout, Stderr: os.Stderr, Kill: kill})
+	dir, err := cacheDir()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "tj: %v\n", err)
+		exit(1)
+		return
+	}
+	res := run(ctx, engine.Options{Dir: ".", Args: os.Args[1:], TempDir: os.TempDir(), CacheDir: dir, Env: os.Environ(), Stdout: os.Stdout, Stderr: os.Stderr, Kill: kill})
 	exit(res.ExitCode)
 }
 
 // cacheDir is the directory of the cache of the user: tijolo-build in the user's
-// cache directory ($XDG_CACHE_HOME or ~/.cache on Linux). When there is none (no
-// home directory), it says so on w and returns "", which is no cache.
-func cacheDir(w io.Writer) string {
+// cache directory ($XDG_CACHE_HOME or ~/.cache on Linux). It is an error when
+// there is none (no home directory): tj needs a cache.
+func cacheDir() (string, error) {
 	dir, err := os.UserCacheDir()
 	if err != nil {
-		fmt.Fprintf(w, "tj: running without a cache: %v\n", err)
-		return ""
+		return "", merrors.Wrap(err, merrors.WithMessagef("cannot find the cache directory (set XDG_CACHE_HOME): %v", err), merrors.OmitWrappedMessage())
 	}
-	return filepath.Join(dir, "tijolo-build")
+	return filepath.Join(dir, "tijolo-build"), nil
 }
 
 // signalContexts turns the signals that ask tj to stop into two contexts: the

@@ -23,7 +23,7 @@ import (
 // when the earlier manifest is still in the store. It never records anything:
 // the record that is compared is the one an earlier build made.
 func (c *cache) check(stderr io.Writer, target string, a actioncache.ActionKey, m manifest.Manifest) error {
-	if c == nil || c.mode != checkActions {
+	if c.mode != checkActions {
 		return nil
 	}
 	k, err := m.Key()

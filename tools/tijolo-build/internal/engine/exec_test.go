@@ -32,9 +32,10 @@ func inRunDir(ctx context.Context, o Options, t Target) error {
 }
 
 // inRunDirKey is inRunDir, and returns the outputs of the target too. The cache
-// is the one the options ask for (Store and Actions, or CacheDir), and none for
-// neither.
+// is the one the options ask for (Store and Actions, or CacheDir), and one in the
+// temporary directory for neither.
 func inRunDirKey(ctx context.Context, o Options, t Target) (manifest.Manifest, error) {
+	o = withCache(o)
 	rd, err := newRunDir(o.TempDir, false)
 	if err != nil {
 		return manifest.Manifest{}, err
@@ -267,7 +268,7 @@ func TestExec(t *testing.T) {
 		assert.Equal(t, "hello", output(t, "b"))
 	})
 
-	t.Run("a worktree that cannot be keyed fails the target before its command runs, with no cache too", func(t *testing.T) {
+	t.Run("a worktree that cannot be keyed fails the target before its command runs", func(t *testing.T) {
 		RunSetup(t)
 		writeProject(t, `a\b`, "x")
 

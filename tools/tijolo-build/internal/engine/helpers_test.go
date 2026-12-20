@@ -42,3 +42,12 @@ func outputDirs(t *testing.T, projectDir string) []string {
 	}
 	return names
 }
+
+// withCache gives o a cache directory (in its temporary directory) when it has
+// no cache, so that a test about something else does not have to make one.
+func withCache(o Options) Options {
+	if o.CacheDir == "" && o.Store == nil && o.TempDir != "" {
+		o.CacheDir = filepath.Join(o.TempDir, "cache")
+	}
+	return o
+}

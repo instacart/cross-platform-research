@@ -30,11 +30,12 @@ type Options struct {
 	// directories its actions run in (tj-<random>/worktree). It is required.
 	TempDir string
 	// CacheDir is the directory of the cache, where the outputs of the targets
-	// are kept between runs. Empty means no cache: nothing is kept.
+	// are kept between runs.
 	CacheDir string
 	// Store and Actions are a cache that the caller made, in place of CacheDir: the
 	// blobs of the outputs are kept in Store, and the action of each target is
 	// recorded in Actions. They go together, and are not given with CacheDir.
+	// A cache is required: give CacheDir, or Store and Actions.
 	Store   store.Store
 	Actions actioncache.ActionCache
 	// Env is the environment of the commands the engine runs, as a list of
@@ -92,9 +93,6 @@ func Run(ctx context.Context, o Options) Result {
 	c, err := cacheOf(o, cmd.actions(), time.Now())
 	if err != nil {
 		return fail(o, err)
-	}
-	if c == nil && cmd.checkDeterminism {
-		return fail(o, merrors.Errorf("--check-determinism needs a cache to compare with, and there is none"))
 	}
 	rd, err := newRunDir(o.TempDir, cmd.keep)
 	if err != nil {

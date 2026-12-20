@@ -42,9 +42,7 @@ func TestCheck(t *testing.T) {
 		return newCache(s, actions, mode), actions
 	}
 
-	t.Run("a nil cache, and a cache that does not check, check nothing", func(t *testing.T) {
-		var none *cache
-		assert.NoError(t, none.check(&stderr, "t", action, made(map[string]string{"a": "x"})))
+	t.Run("a cache that does not check checks nothing", func(t *testing.T) {
 		for _, mode := range []actionMode{useActions, skipActions} {
 			c, _ := recorded(t, mode, made(map[string]string{"a": "old"}))
 

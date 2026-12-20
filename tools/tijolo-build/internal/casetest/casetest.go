@@ -12,9 +12,9 @@
 // nor covered by ignore is an error too. The engine never runs on the case
 // itself: input/ is copied into a fresh temporary directory first.
 //
-// RunCases runs each case once, without a cache. RunCasesWarm runs it twice in
-// the same directory with a cache, cold and then warm, and checks that the
-// second run gives the same result without running a command again.
+// RunCases runs each case once, with a fresh cache. RunCasesWarm runs it twice
+// in the same directory with the same cache, cold and then warm, and checks that
+// the second run gives the same result without running a command again.
 package casetest
 
 import (
@@ -123,7 +123,7 @@ func runCasesWith(t *testing.T, dir string, run RunFunc, runOne func(T, string, 
 // the result against case.yml. Problems are reported with t.Errorf.
 func RunCase(t T, caseDir string, run RunFunc) { runCase(t, caseDir, run, false) }
 
-// RunCaseWarm is RunCase with a cache directory, and a second run. The engine
+// RunCaseWarm is RunCase with a second run. The engine
 // is run twice in the same directory, with the same cache, environment and
 // temporary directory: cold, and then warm. The first run is checked as
 // RunCase does. The second must give the same exit code and the same files,
@@ -158,10 +158,7 @@ func runCase(t T, caseDir string, run RunFunc, warm bool) {
 		return
 	}
 
-	opts := engine.Options{Dir: workDir, Args: c.Args, TempDir: t.TempDir(), Env: controlledEnv(t.TempDir())}
-	if warm {
-		opts.CacheDir = t.TempDir()
-	}
+	opts := engine.Options{Dir: workDir, Args: c.Args, TempDir: t.TempDir(), CacheDir: t.TempDir(), Env: controlledEnv(t.TempDir())}
 	var stdout, stderr bytes.Buffer
 	opts.Stdout, opts.Stderr = &stdout, &stderr
 	res := run(context.Background(), opts)

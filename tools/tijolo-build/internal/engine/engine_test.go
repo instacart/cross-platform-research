@@ -76,7 +76,7 @@ func TestRun(t *testing.T) {
 		return leftover
 	}
 	run := func() Result {
-		return Run(context.Background(), Options{Dir: dir(), Args: args, TempDir: tempDir(), Env: env, Stdout: &stdout, Stderr: &stderr})
+		return Run(context.Background(), withCache(Options{Dir: dir(), Args: args, TempDir: tempDir(), Env: env, Stdout: &stdout, Stderr: &stderr}))
 	}
 	write := func(t *testing.T, name, content string) {
 		t.Helper()
@@ -340,15 +340,14 @@ func TestRun(t *testing.T) {
 		assert.Equal(t, recorded, actions.Actions(), "and the records are the ones the earlier build made")
 	})
 
-	t.Run("--check-determinism without a cache fails before anything runs, instead of checking nothing", func(t *testing.T) {
+	t.Run("a run without a cache fails before anything runs", func(t *testing.T) {
 		RunSetup(t)
 		write(t, "tijolo-build.yml", "targets:\n  - {name: app, kind: exec, command: \"touch ran\", outputs: [ran]}\n")
-		args = []string{"build", "--check-determinism"}
 
-		res := run()
+		res := Run(context.Background(), Options{Dir: dir(), Args: []string{"build"}, TempDir: tempDir(), Env: env, Stdout: &stdout, Stderr: &stderr})
 
 		assert.Equal(t, 1, res.ExitCode)
-		assert.Contains(t, stderr.String(), "--check-determinism needs a cache to compare with, and there is none")
+		assert.Contains(t, stderr.String(), "a cache is required: give Options.CacheDir, or Options.Store and Options.Actions")
 		assert.NoFileExists(t, filepath.Join(dir(), "tj-out", "app", "ran"), "nothing ran")
 	})
 
@@ -411,7 +410,7 @@ func TestRun(t *testing.T) {
 		old := time.Now().Add(-time.Hour)
 		require.NoError(t, os.Chtimes(dead, old, old))
 
-		res := Run(context.Background(), Options{Dir: dir(), TempDir: tempDir(), Env: env, Stdout: &stdout, Stderr: &stderr})
+		res := Run(context.Background(), withCache(Options{Dir: dir(), TempDir: tempDir(), Env: env, Stdout: &stdout, Stderr: &stderr}))
 
 		assert.Equal(t, 0, res.ExitCode, stderr.String())
 		assert.NoFileExists(t, dead)
@@ -561,7 +560,7 @@ func TestRun(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		cancel()
 
-		res := Run(ctx, Options{Dir: dir(), TempDir: tempDir(), Env: env, Stdout: &stdout, Stderr: &stderr})
+		res := Run(ctx, withCache(Options{Dir: dir(), TempDir: tempDir(), Env: env, Stdout: &stdout, Stderr: &stderr}))
 
 		assert.Equal(t, 1, res.ExitCode)
 		assert.DirExists(t, leftover, "the next build, not this one, removes it")

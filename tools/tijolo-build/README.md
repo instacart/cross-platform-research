@@ -207,12 +207,12 @@ action comes from its files. A file copied into a worktree or into `tj-out` is 0
 execute it and 0644 otherwise, whether it came from a run or from the cache. Nothing is ever removed
 from the cache yet. The environment is part of the key as the command sees it, which is the
 environment of `tj`, so a variable that changes from one run to the next (a session id, say) makes a
-new action each time; an allow-list is for later. The key is made whether or not there is a cache,
+new action each time; an allow-list is for later. The key of an action is always made,
 so a target that has an input file whose path a fileset cannot hold (a backslash, or bytes that are
 not UTF-8 in the name) fails, as one with such an output does. The cache directory must be on a
 local file system (Windows and network file systems such as NFS are not supported yet). Without a
-home directory `tj` says so and runs without a cache. If the cache cannot be written, the target
-fails. `tj build --no-cache` runs every target without the actions the cache remembers: it does not
+home directory (and without `XDG_CACHE_HOME`) `tj` says so and does not run: it needs a cache. If the
+cache cannot be written, the target fails. `tj build --no-cache` runs every target without the actions the cache remembers: it does not
 look for the action and does not record it, but the outputs are still stored. The outputs are put in
 `tj-out` as always.
 
@@ -223,7 +223,7 @@ target, and the message names the files that differ when the earlier outputs are
 store: either the target is not deterministic, or it reads something that is not in its action (the
 time, the network, a variable of the environment). An action with no record has nothing to compare,
 and `tj` says so; the check never records anything, so run a normal build first to make the record.
-It needs a cache (without one it fails before anything runs, and does not go with `--no-cache`). The first target that differs stops the build, as any failure does.
+It does not go with `--no-cache`. The first target that differs stops the build, as any failure does.
 
 `tj list` prints a line for each target, in the order a full build runs them: `:name`, its kind,
 the targets it uses and the paths it produces. It reads the file and runs nothing.

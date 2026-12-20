@@ -58,9 +58,9 @@ func newCache(s store.Store, a actioncache.ActionCache, mode actionMode) *cache 
 }
 
 // cacheOf is the cache the options ask for: the one made of o.Store and
-// o.Actions when they are given, or else the one in o.CacheDir (see openCache),
-// which is nil for no cache. Giving both ways, or only one of o.Store and
-// o.Actions, is an error.
+// o.Actions when they are given, or else the one in o.CacheDir (see openCache).
+// Giving neither, giving both ways, or giving only one of o.Store and o.Actions,
+// is an error: a cache is required.
 func cacheOf(o Options, mode actionMode, now time.Time) (*cache, error) {
 	if (o.Store == nil) != (o.Actions == nil) {
 		return nil, merrors.Errorf("Options.Store and Options.Actions go together: give both or neither")
@@ -71,17 +71,17 @@ func cacheOf(o Options, mode actionMode, now time.Time) (*cache, error) {
 		}
 		return newCache(o.Store, o.Actions, mode), nil
 	}
+	if o.CacheDir == "" {
+		return nil, merrors.Errorf("a cache is required: give Options.CacheDir, or Options.Store and Options.Actions")
+	}
 	return openCache(o.CacheDir, mode, o.Stderr, now), nil
 }
 
 // openCache opens the cache in dir (Options.CacheDir), and removes the leftovers
 // of writers that were killed, in the store and in the action cache (said on
-// stderr when that fails: it is not a reason to stop). An empty dir means no
-// cache, and it returns nil. The cache does with the actions what mode says.
+// stderr when that fails: it is not a reason to stop). The cache does with the
+// actions what mode says.
 func openCache(dir string, mode actionMode, stderr io.Writer, now time.Time) *cache {
-	if dir == "" {
-		return nil
-	}
 	files := store.NewFiles(filepath.Join(dir, "store"))
 	actions := actioncache.NewFiles(filepath.Join(dir, "actions"))
 	for _, tmp := range []string{files.TmpDir(), actions.TmpDir()} {
@@ -94,11 +94,8 @@ func openCache(dir string, mode actionMode, stderr io.Writer, now time.Time) *ca
 }
 
 // keepOutputs puts the outputs of a target in the store: the files, which are in
-// dir at the paths of m, and the manifest m. A nil cache keeps nothing.
+// dir at the paths of m, and the manifest m.
 func (c *cache) keepOutputs(dir string, m manifest.Manifest) error {
-	if c == nil {
-		return nil
-	}
 	paths := make([]string, 0, len(m.Entries))
 	for path := range m.Entries {
 		paths = append(paths, path)
@@ -132,10 +129,10 @@ func (c *cache) keepFile(file string, m manifest.Manifest, path string) error {
 
 // record remembers that the action a produced the outputs m. The outputs must be
 // in the store already (see keepOutputs), so that a record never names what is
-// not there. A nil cache records nothing, and neither does one that does not use
-// the actions (any mode but useActions).
+// not there. A cache that does not use the actions (any mode but useActions)
+// records nothing.
 func (c *cache) record(a actioncache.ActionKey, m manifest.Manifest) error {
-	if c == nil || c.mode != useActions {
+	if c.mode != useActions {
 		return nil
 	}
 	k, err := m.Key()

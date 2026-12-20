@@ -152,16 +152,6 @@ func TestRestore(t *testing.T) {
 		})
 	}
 
-	t.Run("lookup misses for a nil cache", func(t *testing.T) {
-		RunSetup(t)
-		var none *cache
-
-		_, ok, err := none.lookup(action())
-
-		require.NoError(t, err)
-		assert.False(t, ok)
-	})
-
 	t.Run("lookup misses when the manifest is no longer in the store", func(t *testing.T) {
 		withStore(t, func(t *testing.T, real store.Store) store.Store {
 			return flakyStore{Store: real, hide: func(k key.Key) bool { return k == manifestKey(t) }}

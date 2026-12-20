@@ -3,7 +3,6 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"os"
 	"path/filepath"
@@ -59,19 +58,32 @@ func TestTj(t *testing.T) {
 		assert.Equal(t, filepath.Join(userCache, "tijolo-build"), gotOptions.CacheDir)
 	})
 
-	t.Run("without a cache directory it runs without a cache and says so", func(t *testing.T) {
+	t.Run("without a cache directory it does not run, and says so", func(t *testing.T) {
 		if runtime.GOOS == "windows" {
 			t.Skip("the cache directory does not come from the home directory there")
 		}
 		RunSetup(t)
 		t.Setenv("XDG_CACHE_HOME", "")
 		t.Setenv("HOME", "")
-		var out bytes.Buffer
 
-		got := cacheDir(&out)
+		_, err := cacheDir()
 
-		assert.Empty(t, got)
-		assert.Contains(t, out.String(), "tj: running without a cache:")
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "cannot find the cache directory (set XDG_CACHE_HOME)")
+	})
+
+	t.Run("main exits with 1, and does not run the engine, when there is no cache directory", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("the cache directory does not come from the home directory there")
+		}
+		RunSetup(t)
+		t.Setenv("XDG_CACHE_HOME", "")
+		t.Setenv("HOME", "")
+
+		main()
+
+		assert.Nil(t, gotOptions, "the engine did not run")
+		assert.Equal(t, []int{1}, exitCodes)
 	})
 
 	t.Run("passes a failing exit code of the engine to the process", func(t *testing.T) {
