@@ -37,6 +37,24 @@ func TestRemoveAll(t *testing.T) {
 		assert.NoFileExists(t, root)
 	})
 
+	t.Run("a tree with directories that the owner cannot read or enter is removed", func(t *testing.T) {
+		root := filepath.Join(t.TempDir(), "tree")
+		t.Cleanup(func() { _ = RemoveAll(root) })
+		for name, mode := range map[string]fs.FileMode{"write-only": 0o300, "none": 0o000, "read-only": 0o400} {
+			require.NoError(t, os.MkdirAll(filepath.Join(root, name, "sub"), 0o755))
+			require.NoError(t, os.WriteFile(filepath.Join(root, name, "sub", "file"), []byte("x"), 0o644))
+			require.NoError(t, os.Chmod(filepath.Join(root, name, "sub"), mode))
+			require.NoError(t, os.Chmod(filepath.Join(root, name), mode))
+		}
+		if os.Geteuid() != 0 { // root removes anything
+			require.Error(t, os.RemoveAll(root), "os.RemoveAll cannot")
+		}
+
+		require.NoError(t, RemoveAll(root))
+
+		assert.NoFileExists(t, root)
+	})
+
 	t.Run("a tree that is not read-only is removed", func(t *testing.T) {
 		root := filepath.Join(t.TempDir(), "tree")
 		require.NoError(t, os.MkdirAll(filepath.Join(root, "a"), 0o755))
@@ -64,7 +82,7 @@ func TestRemoveAll(t *testing.T) {
 		assert.NoFileExists(t, name)
 	})
 
-	t.Run("only the directories that lack the owner's write permission are changed", func(t *testing.T) {
+	t.Run("only the directories that lack some permission of the owner are changed", func(t *testing.T) {
 		tree := filepath.Join(t.TempDir(), "tree")
 		require.NoError(t, os.MkdirAll(filepath.Join(tree, "private"), 0o700))
 		require.NoError(t, os.MkdirAll(filepath.Join(tree, "shared", "ro"), 0o755))
@@ -77,12 +95,14 @@ func TestRemoveAll(t *testing.T) {
 		if info.Mode()&fs.ModeSetgid == 0 {
 			t.Skip("setgid cannot be set here: the user is not in the group of the directory")
 		}
+		require.NoError(t, os.Mkdir(filepath.Join(tree, "none"), 0o755))
+		require.NoError(t, os.Chmod(filepath.Join(tree, "none"), 0o000))
 		require.NoError(t, os.Chmod(tree, 0o500))
 
-		allowOwnerWrite(tree)
+		allowOwnerAccess(tree)
 
 		modes := map[string]fs.FileMode{}
-		for _, path := range []string{"", "private", "shared", "group", filepath.Join("shared", "ro"), filepath.Join("shared", "file")} {
+		for _, path := range []string{"", "private", "shared", "group", "none", filepath.Join("shared", "ro"), filepath.Join("shared", "file")} {
 			info, err := os.Stat(filepath.Join(tree, path))
 			require.NoError(t, err)
 			modes[path] = info.Mode() & modeBits
@@ -90,6 +110,7 @@ func TestRemoveAll(t *testing.T) {
 		assert.Equal(t, map[string]fs.FileMode{
 			"":                              0o700, // 0500 and the owner's write
 			"private":                       0o700,
+			"none":                          0o700, // 0000 and the owner's read, write and search
 			"shared":                        0o755,
 			"group":                         0o755 | fs.ModeSetgid, // the setgid bit stays
 			filepath.Join("shared", "ro"):   0o755,                 // 0555 and the owner's write

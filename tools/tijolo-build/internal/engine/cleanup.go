@@ -12,6 +12,8 @@ import (
 
 	"github.com/instacart/go-merrors/merrors"
 	"github.com/instacart/go-testhooks/testhooks"
+
+	"github.com/instacart/cross-platform-research/tools/tijolo-build/internal/store"
 )
 
 // removeOldRunErrHook lets a test make the removal of an old run fail.
@@ -53,7 +55,7 @@ func cleanOldRuns(runsDir, current string, w io.Writer) {
 			continue
 		}
 		dir := strings.TrimSuffix(marker, markerSuffix)
-		err := removeOldRunErrHook.Apply(removeTree(dir))
+		err := removeOldRunErrHook.Apply(store.RemoveAll(dir))
 		markerWasThere := false
 		if err == nil {
 			markerWasThere, err = removeMarker(marker) // last: while the marker is there, the run can be found again

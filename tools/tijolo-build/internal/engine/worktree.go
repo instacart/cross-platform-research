@@ -19,6 +19,7 @@ import (
 
 	"github.com/instacart/cross-platform-research/tools/tijolo-build/internal/fskey"
 	"github.com/instacart/cross-platform-research/tools/tijolo-build/internal/manifest"
+	"github.com/instacart/cross-platform-research/tools/tijolo-build/internal/store"
 	"github.com/instacart/cross-platform-research/tools/tijolo-build/internal/tmputil"
 )
 
@@ -181,18 +182,18 @@ func (r *runDir) newWorktree(target string) (worktree string, remove func() erro
 	if err := mkActionDirErrHook.Apply(os.Mkdir(root, 0o700)); err != nil {
 		return "", nil, merrors.Wrap(err)
 	}
-	remove = func() error { return removeTree(root) }
+	remove = func() error { return store.RemoveAll(root) }
 	if r.keep {
 		remove = func() error { return nil }
 	}
 	info, _ := json.Marshal(worktreeInfo{Target: target}) // cannot fail: a struct of strings
 	if err := infoErrHook.Apply(os.WriteFile(filepath.Join(root, "worktree.json"), append(info, '\n'), 0o600)); err != nil {
-		_ = removeTree(root)
+		_ = store.RemoveAll(root)
 		return "", nil, merrors.Wrap(err)
 	}
 	worktree = filepath.Join(root, "worktree")
 	if err := mkWorktreeErrHook.Apply(os.Mkdir(worktree, 0o755)); err != nil {
-		_ = removeTree(root)
+		_ = store.RemoveAll(root)
 		return "", nil, merrors.Wrap(err)
 	}
 	return worktree, remove, nil
@@ -205,27 +206,11 @@ func (r *runDir) close() error {
 	if r.keep {
 		return nil
 	}
-	if err := closeDirErrHook.Apply(removeTree(r.path)); err != nil {
+	if err := closeDirErrHook.Apply(store.RemoveAll(r.path)); err != nil {
 		return merrors.Wrap(err, merrors.WithMessagef("cannot remove the run directory %s", r.path))
 	}
 	_, err := removeMarker(r.marker)
 	return err
-}
-
-// removeTree removes a directory tree. A command can leave directories
-// that are not writable (the module cache of Go does), which RemoveAll cannot
-// delete, so on failure the directories are made writable and it tries once more.
-func removeTree(root string) error {
-	if err := os.RemoveAll(root); err == nil {
-		return nil
-	}
-	_ = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
-		if d != nil && d.IsDir() {
-			_ = os.Chmod(path, 0o700)
-		}
-		return nil // keep going whatever happens
-	})
-	return merrors.Wrap(os.RemoveAll(root))
 }
 
 // copyInputs copies the inputs of a target from the project into the worktree,
