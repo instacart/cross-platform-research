@@ -111,6 +111,16 @@ func (f *Files) Open(k key.Key) (io.ReadCloser, error) {
 	return file, nil
 }
 
+// LocalPath implements Local: the blob is a file.
+func (f *Files) LocalPath(k key.Key) (string, error) {
+	if _, err := os.Lstat(f.path(k)); errors.Is(err, fs.ErrNotExist) {
+		return "", merrors.Wrap(ErrNotFound, merrors.WithMessagef("%s", k))
+	} else if err != nil {
+		return "", merrors.Wrap(err)
+	}
+	return f.path(k), nil
+}
+
 // Has implements Store.
 func (f *Files) Has(k key.Key) (bool, error) {
 	_, err := os.Lstat(f.path(k))

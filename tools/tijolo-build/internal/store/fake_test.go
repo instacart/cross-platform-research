@@ -29,6 +29,19 @@ func TestFakeStore(t *testing.T) {
 		StoreContractTest(t, func(t *testing.T) Store { return NewFakeStore(newFiles(t)) })
 	})
 
+	t.Run("LocalPath is the path of the store underneath, or ErrNoLocalPath when it has no files", func(t *testing.T) {
+		files := newFiles(t)
+		k := keyOf("p", key.File)
+		require.NoError(t, files.Put(k, strings.NewReader("p")))
+
+		got, err := NewFakeStore(files).LocalPath(k)
+		_, noFiles := NewFakeStore(noPaths{files}).LocalPath(k)
+
+		require.NoError(t, err)
+		assert.Equal(t, files.path(k), got)
+		assert.ErrorIs(t, noFiles, ErrNoLocalPath)
+	})
+
 	t.Run("Keys is empty for a store with nothing put through it", func(t *testing.T) {
 		assert.Empty(t, NewFakeStore(newFiles(t)).Keys())
 	})

@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 
 	"github.com/instacart/go-testhooks/testhooks"
@@ -33,6 +34,30 @@ func TestFiles(t *testing.T) {
 
 	t.Run("it does what every store does", func(t *testing.T) {
 		StoreContractTest(t, func(t *testing.T) Store { return NewFiles(dir(t)) })
+	})
+
+	t.Run("LocalPath is the file of the blob, and a missing blob matches ErrNotFound", func(t *testing.T) {
+		s := NewFiles(dir(t))
+		k := keyOf("local", key.File)
+		require.NoError(t, s.Put(k, strings.NewReader("local")))
+
+		got, err := s.LocalPath(k)
+		require.NoError(t, err)
+		_, missing := s.LocalPath(keyOf("other", key.File))
+
+		assert.Equal(t, s.path(k), got)
+		assert.ErrorIs(t, missing, ErrNotFound)
+	})
+
+	t.Run("LocalPath reports a blob it cannot look at", func(t *testing.T) {
+		root := dir(t)
+		s := NewFiles(root)
+		require.NoError(t, os.WriteFile(root, []byte("a file where the directory should be"), 0o644))
+
+		_, err := s.LocalPath(keyOf("x", key.File))
+
+		assert.ErrorIs(t, err, syscall.ENOTDIR)
+		assert.NotErrorIs(t, err, ErrNotFound)
 	})
 
 	t.Run("TmpDir is where the writes are made", func(t *testing.T) {

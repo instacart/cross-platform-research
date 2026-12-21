@@ -8,6 +8,8 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/instacart/go-merrors/merrors"
+
 	"github.com/instacart/cross-platform-research/tools/tijolo-build/internal/key"
 )
 
@@ -37,6 +39,16 @@ func (f *FakeStore) Put(k key.Key, r io.Reader) error {
 	defer f.mu.Unlock()
 	f.keys[k] = true
 	return nil
+}
+
+// LocalPath implements Local: it is the path the store underneath gives, or
+// ErrNoLocalPath when that store has no files.
+func (f *FakeStore) LocalPath(k key.Key) (string, error) {
+	l, ok := f.Store.(Local)
+	if !ok {
+		return "", merrors.Wrap(ErrNoLocalPath)
+	}
+	return l.LocalPath(k)
 }
 
 // Keys returns the key of every blob that was put through f, ordered by their
