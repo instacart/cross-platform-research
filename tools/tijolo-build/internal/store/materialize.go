@@ -1,15 +1,20 @@
 package store
 
 import (
+	"context"
 	"errors"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
+	"path/filepath"
+	"slices"
 
 	"github.com/instacart/go-merrors/merrors"
 	"github.com/instacart/go-testhooks/testhooks"
 
 	"github.com/instacart/cross-platform-research/tools/tijolo-build/internal/key"
+	"github.com/instacart/cross-platform-research/tools/tijolo-build/internal/manifest"
 )
 
 // ErrNoLocalPath is what LocalPath reports for a store that keeps its blobs
@@ -56,11 +61,24 @@ func (sh Sharing) perm(m key.Mode) fs.FileMode {
 	return perm(m)
 }
 
-// Materialize makes the file dst with the bytes of k, which must be in s, as
-// sharing says. dst must not exist: when it does, the error matches fs.ErrExist
-// and nothing is changed. A blob that is not in s gives an error that matches
-// ErrNotFound. Only the keys of a file (key.File and key.Exec) can be
-// materialized: a fileset is a manifest, a list of files, and is an error.
+// Materialize makes dst hold what k names, as sharing says. k must be in s, and is
+// the key of either:
+//
+//   - a file (key.File or key.Exec): dst is the file, with the bytes of k. dst must
+//     not exist.
+//   - a fileset (key.Fileset): dst is a directory with the files of the manifest at
+//     their paths, each made as a file is, in directories made as they need. dst
+//     must not exist, or be an empty directory (the one a caller has just made to
+//     fill).
+//
+// A dst that is there, other than the empty directory that a fileset accepts, gives
+// an error that matches fs.ErrExist, and nothing is changed. A blob, or a manifest,
+// that is not in s gives an error that matches ErrNotFound. The context is checked
+// before each file: a cancelled one is an error that matches its own.
+//
+// A failed file is not left: its dst is removed. A failed fileset is not undone:
+// some of its files may be in dst, and the caller discards dst (it is the one that
+// knows how, as with the staging directory of an output).
 //
 // A Shared file is a hard link to the blob when s has files (see Local) and dst is
 // on the same file system, so that nothing is copied, and the link keeps the
@@ -71,13 +89,59 @@ func (sh Sharing) perm(m key.Mode) fs.FileMode {
 // data with the blob, so a program that writes to it would change the blob: the
 // permissions do not stop the user that owns the files from changing them. A
 // Private file is always a copy.
-func Materialize(s Store, k key.Key, dst string, sharing Sharing) error {
+//
+// The directories of a fileset are made as os.MkdirAll makes them, 0755 less the
+// umask, and so is dst when Materialize makes it; an empty dst that the caller
+// made is left as it is.
+func Materialize(ctx context.Context, s Store, k key.Key, dst string, sharing Sharing) error {
 	if sharing != Shared && sharing != Private {
 		return merrors.Errorf("cannot materialize %s: unknown sharing %d", k, sharing)
 	}
-	if k.Mode != key.File && k.Mode != key.Exec {
-		return merrors.Errorf("cannot materialize %s: it is not the key of a file", k)
+	if err := ctx.Err(); err != nil {
+		return merrors.Wrap(err)
 	}
+	switch k.Mode {
+	case key.File, key.Exec:
+		return materializeFile(s, k, dst, sharing)
+	case key.Fileset:
+		return materializeTree(ctx, s, k, dst, sharing)
+	}
+	return merrors.Errorf("cannot materialize %s: it is not the key of a file or a fileset", k)
+}
+
+// materializeTree makes the directory dst with the files of the manifest k.
+func materializeTree(ctx context.Context, s Store, k key.Key, dst string, sharing Sharing) error {
+	// The manifest, and what is wrong with it, before anything is made.
+	m, err := readManifest(s, k)
+	if err != nil {
+		return err
+	}
+	paths := slices.Sorted(maps.Keys(m.Entries))
+	for _, path := range paths {
+		if ek := m.Entries[path]; ek.Mode != key.File && ek.Mode != key.Exec {
+			return merrors.Errorf("cannot materialize %s: %s is not the key of a file", path, ek)
+		}
+	}
+	if err := makeDir(dst); err != nil {
+		return err
+	}
+	for _, path := range paths {
+		if err := ctx.Err(); err != nil {
+			return merrors.Wrap(err)
+		}
+		name := filepath.Join(dst, filepath.FromSlash(path))
+		if err := os.MkdirAll(filepath.Dir(name), 0o755); err != nil {
+			return merrors.Wrap(err)
+		}
+		if err := materializeFile(s, m.Entries[path], name, sharing); err != nil {
+			return merrors.Wrap(err, merrors.WithMessagef("cannot materialize %s", path))
+		}
+	}
+	return nil
+}
+
+// materializeFile makes the file dst with the bytes of k, which is the key of a file.
+func materializeFile(s Store, k key.Key, dst string, sharing Sharing) error {
 	if l, ok := s.(Local); ok && sharing == Shared {
 		src, err := l.LocalPath(k)
 		switch {
@@ -137,4 +201,42 @@ func copyBlob(s Store, k key.Key, dst string, mode fs.FileMode) (err error) {
 		return merrors.Wrap(err, merrors.WithMessagef("cannot copy %s", k))
 	}
 	return merrors.Wrap(os.Chmod(dst, mode))
+}
+
+// readManifest reads the manifest with the key k from the store.
+func readManifest(s Store, k key.Key) (manifest.Manifest, error) {
+	r, err := s.Open(k)
+	if err != nil {
+		return manifest.Manifest{}, err
+	}
+	defer r.Close()
+	data, err := io.ReadAll(r)
+	if err != nil {
+		return manifest.Manifest{}, merrors.Wrap(err, merrors.WithMessagef("cannot read the manifest %s", k))
+	}
+	m, err := manifest.Decode(data)
+	if err != nil {
+		return manifest.Manifest{}, merrors.Wrap(err, merrors.WithMessagef("the manifest %s in the store", k))
+	}
+	return m, nil
+}
+
+// makeDir makes the directory dst, or accepts one that is there and empty.
+func makeDir(dst string) error {
+	err := os.Mkdir(dst, 0o755)
+	if err == nil {
+		return nil
+	}
+	if !errors.Is(err, fs.ErrExist) {
+		return merrors.Wrap(err)
+	}
+	// Lstat, not Stat: a link to an empty directory is not an empty directory, and
+	// what is made must be in dst itself.
+	if info, lerr := os.Lstat(dst); lerr != nil || !info.IsDir() {
+		return merrors.Wrap(err)
+	}
+	if entries, rerr := os.ReadDir(dst); rerr != nil || len(entries) > 0 {
+		return merrors.Wrap(err) // a directory with something in it
+	}
+	return nil
 }
