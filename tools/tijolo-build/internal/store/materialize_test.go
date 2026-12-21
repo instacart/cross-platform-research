@@ -82,7 +82,7 @@ func TestMaterialize(t *testing.T) {
 	t.Run("a store with files is linked, with the permissions of the blob", func(t *testing.T) {
 		RunSetup(t)
 
-		require.NoError(t, Materialize(files(), plain, dst()))
+		require.NoError(t, Materialize(files(), plain, dst(), Shared))
 
 		assert.Equal(t, "hello", read(t))
 		assert.True(t, sameFile(t, plain), "a hard link, not a copy")
@@ -92,7 +92,7 @@ func TestMaterialize(t *testing.T) {
 	t.Run("an executable blob is 0555", func(t *testing.T) {
 		RunSetup(t)
 
-		require.NoError(t, Materialize(files(), exec, dst()))
+		require.NoError(t, Materialize(files(), exec, dst(), Shared))
 
 		assert.Equal(t, fs.FileMode(0o555), mode(t))
 		assert.True(t, sameFile(t, exec))
@@ -100,7 +100,7 @@ func TestMaterialize(t *testing.T) {
 
 	t.Run("the link keeps the data when the store removes its name for it", func(t *testing.T) {
 		RunSetup(t)
-		require.NoError(t, Materialize(files(), plain, dst()))
+		require.NoError(t, Materialize(files(), plain, dst(), Shared))
 
 		require.NoError(t, os.Remove(files().path(plain)))
 
@@ -113,7 +113,7 @@ func TestMaterialize(t *testing.T) {
 	t.Run("a fake over a store with files is linked too", func(t *testing.T) {
 		RunSetup(t)
 
-		require.NoError(t, Materialize(NewFakeStore(files()), plain, dst()))
+		require.NoError(t, Materialize(NewFakeStore(files()), plain, dst(), Shared))
 
 		assert.True(t, sameFile(t, plain))
 	})
@@ -128,7 +128,7 @@ func TestMaterialize(t *testing.T) {
 				RunSetup(t)
 				out := filepath.Join(t.TempDir(), "out")
 
-				require.NoError(t, Materialize(newStore(), exec, out))
+				require.NoError(t, Materialize(newStore(), exec, out, Shared))
 
 				data, err := os.ReadFile(out)
 				require.NoError(t, err)
@@ -147,7 +147,7 @@ func TestMaterialize(t *testing.T) {
 		RunSetup(t)
 		materializeLinkErrHook.WithError(&os.LinkError{Op: "link", Err: syscall.EXDEV}).SetupInTest(t)
 
-		require.NoError(t, Materialize(files(), plain, dst()))
+		require.NoError(t, Materialize(files(), plain, dst(), Shared))
 
 		assert.Equal(t, "hello", read(t))
 		assert.False(t, sameFile(t, plain))
@@ -161,7 +161,7 @@ func TestMaterialize(t *testing.T) {
 				out := filepath.Join(t.TempDir(), "out")
 				require.NoError(t, os.WriteFile(out, []byte("mine"), 0o644))
 
-				err := Materialize(newStore(), plain, out)
+				err := Materialize(newStore(), plain, out, Shared)
 
 				require.ErrorIs(t, err, fs.ErrExist)
 				data, rerr := os.ReadFile(out)
@@ -184,7 +184,7 @@ func TestMaterialize(t *testing.T) {
 				RunSetup(t)
 				out := filepath.Join(t.TempDir(), "out")
 
-				err := Materialize(newStore(t), missing, out)
+				err := Materialize(newStore(t), missing, out, Shared)
 
 				require.ErrorIs(t, err, ErrNotFound)
 				assert.NoFileExists(t, out)
@@ -197,7 +197,7 @@ func TestMaterialize(t *testing.T) {
 			t.Run(name, func(t *testing.T) {
 				RunSetup(t)
 
-				err := Materialize(newStore(), plain, filepath.Join(t.TempDir(), "no", "dir", "out"))
+				err := Materialize(newStore(), plain, filepath.Join(t.TempDir(), "no", "dir", "out"), Shared)
 
 				require.ErrorIs(t, err, fs.ErrNotExist)
 				assert.NotErrorIs(t, err, ErrNotFound, "the blob is there")
@@ -208,7 +208,7 @@ func TestMaterialize(t *testing.T) {
 	t.Run("the key of a fileset is an error, and nothing is made", func(t *testing.T) {
 		RunSetup(t)
 
-		err := Materialize(files(), keyOf("{}", key.Fileset), dst())
+		err := Materialize(files(), keyOf("{}", key.Fileset), dst(), Shared)
 
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "it is not the key of a file")
@@ -218,7 +218,7 @@ func TestMaterialize(t *testing.T) {
 	t.Run("another error from LocalPath is the error of Materialize", func(t *testing.T) {
 		RunSetup(t)
 
-		err := Materialize(pathStore{Store: files(), err: errors.New("the index is broken")}, plain, dst())
+		err := Materialize(pathStore{Store: files(), err: errors.New("the index is broken")}, plain, dst(), Shared)
 
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "the index is broken")
@@ -228,11 +228,87 @@ func TestMaterialize(t *testing.T) {
 	t.Run("a copy that fails leaves no file", func(t *testing.T) {
 		RunSetup(t)
 
-		err := Materialize(brokenStore{noPaths{files()}}, plain, dst())
+		err := Materialize(brokenStore{noPaths{files()}}, plain, dst(), Shared)
 
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "the disk went away")
 		assert.Contains(t, err.Error(), "cannot copy")
+		assert.NoFileExists(t, dst())
+	})
+
+	t.Run("a private file is a copy that can be changed, whatever the store", func(t *testing.T) {
+		for name, newStore := range map[string]func() Store{
+			"a store with files":    func() Store { return files() },
+			"a fake over it":        func() Store { return NewFakeStore(files()) },
+			"a store with no files": func() Store { return noPaths{files()} },
+		} {
+			for k, want := range map[key.Key]fs.FileMode{plain: 0o644, exec: 0o755} {
+				t.Run(name+" "+k.Mode.String(), func(t *testing.T) {
+					RunSetup(t)
+					out := filepath.Join(t.TempDir(), "out")
+
+					require.NoError(t, Materialize(newStore(), k, out, Private))
+
+					info, err := os.Stat(out)
+					require.NoError(t, err)
+					assert.Equal(t, want, info.Mode().Perm())
+					blob, err := os.Stat(files().path(k))
+					require.NoError(t, err)
+					assert.False(t, os.SameFile(blob, info), "a copy, not a link")
+					require.NoError(t, os.WriteFile(out, []byte("changed"), want))
+					kept, err := os.ReadFile(files().path(k))
+					require.NoError(t, err)
+					assert.Equal(t, "hello", string(kept), "the blob is not changed")
+				})
+			}
+		}
+	})
+
+	t.Run("a private file gives the errors of a shared one", func(t *testing.T) {
+		t.Run("a blob that is not in the store matches ErrNotFound, and nothing is made", func(t *testing.T) {
+			RunSetup(t)
+
+			err := Materialize(files(), keyOf("missing", key.File), dst(), Private)
+
+			require.ErrorIs(t, err, ErrNotFound)
+			assert.NoFileExists(t, dst())
+		})
+
+		t.Run("a file that is there matches fs.ErrExist, and is not changed", func(t *testing.T) {
+			RunSetup(t)
+			require.NoError(t, os.WriteFile(dst(), []byte("mine"), 0o644))
+
+			err := Materialize(files(), plain, dst(), Private)
+
+			require.ErrorIs(t, err, fs.ErrExist)
+			assert.Equal(t, "mine", read(t))
+		})
+
+		t.Run("the key of a fileset is an error, and nothing is made", func(t *testing.T) {
+			RunSetup(t)
+
+			err := Materialize(files(), keyOf("{}", key.Fileset), dst(), Private)
+
+			require.ErrorContains(t, err, "it is not the key of a file")
+			assert.NoFileExists(t, dst())
+		})
+
+		t.Run("a copy that fails leaves no file", func(t *testing.T) {
+			RunSetup(t)
+
+			err := Materialize(brokenStore{noPaths{files()}}, plain, dst(), Private)
+
+			require.ErrorContains(t, err, "the disk went away")
+			assert.NoFileExists(t, dst())
+		})
+	})
+
+	t.Run("a sharing that is not known is an error, and nothing is made", func(t *testing.T) {
+		RunSetup(t)
+
+		err := Materialize(files(), plain, dst(), Sharing(7))
+
+		require.ErrorContains(t, err, "unknown sharing 7")
 		assert.NoFileExists(t, dst())
 	})
 }

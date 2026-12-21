@@ -30,25 +30,55 @@ type Local interface {
 // materializeLinkErrHook lets a test make the link of Materialize fail.
 var materializeLinkErrHook = testhooks.NewErrHook()
 
-// Materialize makes the file dst with the bytes of k, which must be in s, with
-// the permissions of the blob (0444, or 0555 for an executable). dst must not
-// exist: when it does, the error matches fs.ErrExist and nothing is changed. A
-// blob that is not in s gives an error that matches ErrNotFound. Only the keys of
-// a file (key.File and key.Exec) can be materialized: a fileset is a manifest, a
-// list of files, and is an error.
+// Sharing says what the caller may do with a file that Materialize makes.
+type Sharing int
+
+const (
+	// Shared is a file that must not be written to: it is read-only (0444, or 0555
+	// for an executable) and may share its data with the blob, as a hard link does.
+	// It is the zero value, so the safe choice is the one a caller gets by default.
+	Shared Sharing = iota
+	// Private is the caller's own copy, which may be changed: its permissions let
+	// the owner write (0644, or 0755 for an executable), and a change never reaches
+	// the blob. A command that edits its inputs in place, such as go mod tidy,
+	// needs its inputs this way.
+	Private
+)
+
+// perm is the permission bits of a file of mode m that is shared this way.
+func (sh Sharing) perm(m key.Mode) fs.FileMode {
+	if sh == Private {
+		if m.IsExecutable() {
+			return 0o755
+		}
+		return 0o644
+	}
+	return perm(m)
+}
+
+// Materialize makes the file dst with the bytes of k, which must be in s, as
+// sharing says. dst must not exist: when it does, the error matches fs.ErrExist
+// and nothing is changed. A blob that is not in s gives an error that matches
+// ErrNotFound. Only the keys of a file (key.File and key.Exec) can be
+// materialized: a fileset is a manifest, a list of files, and is an error.
 //
-// The file is a hard link to the blob when s has files (see Local) and dst is on
-// the same file system, so that nothing is copied, and the link keeps the blob's
-// data alive even if the store later removes its name for it. Where that does not
-// work (another file system, one with no hard links, a store with no files) the
-// bytes are copied. A hard link shares the data with the blob, so a program that
-// writes to dst would change the blob: the permissions are read-only, which does
-// not stop the user that owns the files from changing them.
-func Materialize(s Store, k key.Key, dst string) error {
+// A Shared file is a hard link to the blob when s has files (see Local) and dst is
+// on the same file system, so that nothing is copied, and the link keeps the
+// blob's data alive even if the store later removes its name for it. Where that
+// does not work (another file system, one with no hard links, a store with no
+// files) the bytes are copied, and the file is read-only all the same, so that
+// what a caller may do does not depend on the file system. A hard link shares the
+// data with the blob, so a program that writes to it would change the blob: the
+// permissions do not stop the user that owns the files from changing them. A
+// Private file is always a copy.
+func Materialize(s Store, k key.Key, dst string, sharing Sharing) error {
+	if sharing != Shared && sharing != Private {
+		return merrors.Errorf("cannot materialize %s: unknown sharing %d", k, sharing)
+	}
 	if k.Mode != key.File && k.Mode != key.Exec {
 		return merrors.Errorf("cannot materialize %s: it is not the key of a file", k)
 	}
-	if l, ok := s.(Local); ok {
+	if l, ok := s.(Local); ok && sharing == Shared {
 		src, err := l.LocalPath(k)
 		switch {
 		case err == nil:
@@ -79,11 +109,11 @@ func Materialize(s Store, k key.Key, dst string) error {
 			return err
 		}
 	}
-	return copyBlob(s, k, dst)
+	return copyBlob(s, k, dst, sharing.perm(k.Mode))
 }
 
-// copyBlob writes dst with the bytes of k.
-func copyBlob(s Store, k key.Key, dst string) (err error) {
+// copyBlob writes dst with the bytes of k and the permissions mode.
+func copyBlob(s Store, k key.Key, dst string, mode fs.FileMode) (err error) {
 	in, err := s.Open(k)
 	if err != nil {
 		return err
@@ -106,5 +136,5 @@ func copyBlob(s Store, k key.Key, dst string) (err error) {
 	if err != nil {
 		return merrors.Wrap(err, merrors.WithMessagef("cannot copy %s", k))
 	}
-	return merrors.Wrap(os.Chmod(dst, perm(k.Mode)))
+	return merrors.Wrap(os.Chmod(dst, mode))
 }
