@@ -114,6 +114,17 @@ func TestRestore(t *testing.T) {
 		require.NoError(t, err)
 		return k
 	}
+	// emptyKey stores a manifest of no files and returns its key.
+	emptyKey := func(t *testing.T) key.Key {
+		t.Helper()
+		empty := manifest.Manifest{Entries: map[string]key.Key{}}
+		data, err := empty.Encode()
+		require.NoError(t, err)
+		k, err := empty.Key()
+		require.NoError(t, err)
+		require.NoError(t, files().Put(k, bytes.NewReader(data)))
+		return k
+	}
 	// withStore wraps the store of c in a flakyStore built from the keys it needs.
 	withStore := func(t *testing.T, build func(t *testing.T, real store.Store) store.Store) {
 		ModifyLet(t, files, func(t *testing.T, super func() store.Store) store.Store {
@@ -124,17 +135,18 @@ func TestRestore(t *testing.T) {
 	t.Run("lookup finds the outputs of a recorded action", func(t *testing.T) {
 		RunSetup(t)
 
-		got, ok, err := c().lookup(action())
+		got, gotKey, ok, err := c().lookup(action())
 
 		require.NoError(t, err)
 		assert.True(t, ok)
 		assert.Equal(t, m(), got)
+		assert.Equal(t, manifestKey(t), gotKey, "the key of the manifest, to restore it by")
 	})
 
 	t.Run("lookup misses for an action that was never recorded", func(t *testing.T) {
 		RunSetup(t)
 
-		_, ok, err := c().lookup(actioncache.ActionKey{8})
+		_, _, ok, err := c().lookup(actioncache.ActionKey{8})
 
 		require.NoError(t, err)
 		assert.False(t, ok)
@@ -145,7 +157,7 @@ func TestRestore(t *testing.T) {
 			ModifyLetValue(t, mode, kind)
 			RunSetup(t)
 
-			_, ok, err := c().lookup(action())
+			_, _, ok, err := c().lookup(action())
 
 			require.NoError(t, err)
 			assert.False(t, ok)
@@ -158,7 +170,7 @@ func TestRestore(t *testing.T) {
 		})
 		RunSetup(t)
 
-		_, ok, err := c().lookup(action())
+		_, _, ok, err := c().lookup(action())
 
 		require.NoError(t, err)
 		assert.False(t, ok)
@@ -170,7 +182,7 @@ func TestRestore(t *testing.T) {
 		})
 		RunSetup(t)
 
-		_, ok, err := c().lookup(action())
+		_, _, ok, err := c().lookup(action())
 
 		require.NoError(t, err)
 		assert.False(t, ok)
@@ -182,7 +194,7 @@ func TestRestore(t *testing.T) {
 		})
 		RunSetup(t)
 
-		_, ok, err := c().lookup(action())
+		_, _, ok, err := c().lookup(action())
 
 		assert.ErrorContains(t, err, "the records are unreadable")
 		assert.False(t, ok)
@@ -199,7 +211,7 @@ func TestRestore(t *testing.T) {
 		})
 		RunSetup(t)
 
-		_, ok, err := c().lookup(action())
+		_, _, ok, err := c().lookup(action())
 
 		assert.ErrorContains(t, err, "the disk is gone")
 		assert.ErrorContains(t, err, "cannot open the manifest "+manifestKey(t).String())
@@ -217,7 +229,7 @@ func TestRestore(t *testing.T) {
 		})
 		RunSetup(t)
 
-		_, ok, err := c().lookup(action())
+		_, _, ok, err := c().lookup(action())
 
 		assert.ErrorContains(t, err, "cannot look")
 		assert.False(t, ok)
@@ -229,7 +241,7 @@ func TestRestore(t *testing.T) {
 		})
 		RunSetup(t)
 
-		_, ok, err := c().lookup(action())
+		_, _, ok, err := c().lookup(action())
 
 		assert.ErrorContains(t, err, "the read failed")
 		assert.False(t, ok)
@@ -243,7 +255,7 @@ func TestRestore(t *testing.T) {
 		other := actioncache.ActionKey{9}
 		require.NoError(t, actions().Put(other, actioncache.Result{Outputs: jk}))
 
-		_, ok, err := c().lookup(other)
+		_, _, ok, err := c().lookup(other)
 
 		assert.ErrorContains(t, err, "the manifest "+jk.String()+" in the store")
 		assert.False(t, ok)
@@ -253,7 +265,7 @@ func TestRestore(t *testing.T) {
 		RunSetup(t)
 		dir := filepath.Join(t.TempDir(), "out")
 
-		require.NoError(t, c().restoreOutputs(context.Background(), dir, m()))
+		require.NoError(t, c().restoreOutputs(context.Background(), dir, manifestKey(t)))
 
 		data, err := os.ReadFile(filepath.Join(dir, "a.txt"))
 		require.NoError(t, err)
@@ -266,13 +278,15 @@ func TestRestore(t *testing.T) {
 		assert.Equal(t, os.FileMode(0o755), tool.Mode().Perm())
 	})
 
-	t.Run("restoreOutputs of no files makes nothing", func(t *testing.T) {
+	t.Run("restoreOutputs of no files makes an empty directory", func(t *testing.T) {
 		RunSetup(t)
 		dir := filepath.Join(t.TempDir(), "out")
 
-		require.NoError(t, c().restoreOutputs(context.Background(), dir, manifest.Manifest{}))
+		require.NoError(t, c().restoreOutputs(context.Background(), dir, emptyKey(t)))
 
-		assert.NoDirExists(t, dir)
+		entries, err := os.ReadDir(dir)
+		require.NoError(t, err)
+		assert.Empty(t, entries)
 	})
 
 	t.Run("restoreOutputs says which file is no longer in the store", func(t *testing.T) {
@@ -282,34 +296,23 @@ func TestRestore(t *testing.T) {
 		})
 		RunSetup(t)
 
-		err := c().restoreOutputs(context.Background(), filepath.Join(t.TempDir(), "out"), m())
+		err := c().restoreOutputs(context.Background(), filepath.Join(t.TempDir(), "out"), manifestKey(t))
 
 		assert.ErrorIs(t, err, store.ErrNotFound)
-		assert.ErrorContains(t, err, "cannot restore bin/tool")
+		assert.ErrorContains(t, err, "cannot materialize bin/tool")
 	})
 
-	t.Run("restoreOutputs does not overwrite a file that is there", func(t *testing.T) {
+	t.Run("restoreOutputs does not fill a directory that has a file in it", func(t *testing.T) {
 		RunSetup(t)
 		dir := t.TempDir()
 		require.NoError(t, os.WriteFile(filepath.Join(dir, "a.txt"), []byte("mine"), 0o644))
 
-		err := c().restoreOutputs(context.Background(), dir, m())
+		err := c().restoreOutputs(context.Background(), dir, manifestKey(t))
 
 		assert.ErrorIs(t, err, fs.ErrExist)
-		assert.ErrorContains(t, err, "cannot restore a.txt")
 		data, readErr := os.ReadFile(filepath.Join(dir, "a.txt"))
 		require.NoError(t, readErr)
 		assert.Equal(t, "mine", string(data))
-	})
-
-	t.Run("restoreOutputs reports a directory it cannot make", func(t *testing.T) {
-		RunSetup(t)
-		dir := t.TempDir()
-		require.NoError(t, os.WriteFile(filepath.Join(dir, "bin"), []byte("a file where a directory goes"), 0o644))
-
-		err := c().restoreOutputs(context.Background(), dir, m())
-
-		assert.ErrorContains(t, err, "cannot restore bin/tool")
 	})
 
 	t.Run("restoreTarget puts the outputs in tj-out in place of the old ones", func(t *testing.T) {
@@ -318,7 +321,7 @@ func TestRestore(t *testing.T) {
 		require.NoError(t, os.MkdirAll(filepath.Join(project, "tj-out", "t"), 0o755))
 		require.NoError(t, os.WriteFile(filepath.Join(project, "tj-out", "t", "old"), []byte("old"), 0o644))
 
-		err := c().restoreTarget(context.Background(), io.Discard, project, "t", true, m())
+		err := c().restoreTarget(context.Background(), io.Discard, project, "t", true, manifestKey(t))
 
 		require.NoError(t, err)
 		data, err := os.ReadFile(filepath.Join(project, "tj-out", "t", "bin", "tool"))
@@ -333,7 +336,7 @@ func TestRestore(t *testing.T) {
 		project := t.TempDir()
 		require.NoError(t, os.MkdirAll(filepath.Join(project, "tj-out", "t"), 0o755))
 
-		err := c().restoreTarget(context.Background(), io.Discard, project, "t", false, manifest.Manifest{})
+		err := c().restoreTarget(context.Background(), io.Discard, project, "t", false, key.Key{})
 
 		require.NoError(t, err)
 		assert.NoDirExists(t, filepath.Join(project, "tj-out", "t"))
@@ -348,7 +351,7 @@ func TestRestore(t *testing.T) {
 		require.NoError(t, os.MkdirAll(filepath.Join(project, "tj-out", "t"), 0o755))
 		require.NoError(t, os.WriteFile(filepath.Join(project, "tj-out", "t", "old"), []byte("old"), 0o644))
 
-		err := c().restoreTarget(context.Background(), io.Discard, project, "t", true, m())
+		err := c().restoreTarget(context.Background(), io.Discard, project, "t", true, manifestKey(t))
 
 		require.ErrorIs(t, err, store.ErrNotFound)
 		assert.FileExists(t, filepath.Join(project, "tj-out", "t", "old"))
@@ -360,7 +363,7 @@ func TestRestore(t *testing.T) {
 		project := t.TempDir()
 		require.NoError(t, os.WriteFile(filepath.Join(project, "tj-out"), []byte("x"), 0o644))
 
-		err := c().restoreTarget(context.Background(), io.Discard, project, "t", true, m())
+		err := c().restoreTarget(context.Background(), io.Discard, project, "t", true, manifestKey(t))
 
 		require.Error(t, err)
 	})
@@ -371,7 +374,7 @@ func TestRestore(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		cancel()
 
-		err := c().restoreOutputs(ctx, dir, m())
+		err := c().restoreOutputs(ctx, dir, manifestKey(t))
 
 		require.ErrorIs(t, err, context.Canceled)
 		entries, readErr := os.ReadDir(dir)

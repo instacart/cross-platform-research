@@ -59,12 +59,12 @@ func runExec(ctx context.Context, o Options, rd *runDir, t Target) (manifest.Man
 
 	// An action that was answered before is not run again: its outputs come from
 	// the cache. A file that went away since the lookup also makes it a miss.
-	m, hit, err := rd.cache.lookup(action)
+	m, mk, hit, err := rd.cache.lookup(action)
 	if err != nil {
 		return manifest.Manifest{}, merrors.Wrap(err, merrors.WithMessagef("target %s: cannot look up its action", t.Name))
 	}
 	if hit {
-		err := rd.cache.restoreTarget(ctx, o.Stderr, o.Dir, t.Name, len(spec.Outputs) > 0, m)
+		err := rd.cache.restoreTarget(ctx, o.Stderr, o.Dir, t.Name, len(spec.Outputs) > 0, mk)
 		if err == nil {
 			rd.restored.Add(1)
 			return m, nil
