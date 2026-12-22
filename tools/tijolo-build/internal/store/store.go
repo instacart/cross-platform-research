@@ -24,12 +24,6 @@ type Store interface {
 	// the sum of k, or Put fails and stores nothing. Storing what is already there
 	// is not an error.
 	Put(k key.Key, r io.Reader) error
-	// Add stores the bytes read from r as a blob with the mode (a file, an
-	// executable or a fileset) and returns its key, made from the bytes: in the
-	// domain d, with their sha256. It is Put for the caller that does not know the
-	// key yet, and reads the bytes once. Storing what is already there is not an
-	// error.
-	Add(r io.Reader, mode key.Mode) (key.Key, error)
 	// Open returns the bytes of k, which the caller closes, or an error that
 	// matches ErrNotFound.
 	Open(k key.Key) (io.ReadCloser, error)

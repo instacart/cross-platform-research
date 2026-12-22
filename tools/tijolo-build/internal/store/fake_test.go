@@ -22,10 +22,6 @@ type failingStore struct{ Store }
 
 func (failingStore) Put(key.Key, io.Reader) error { return errors.New("disk trouble") }
 
-func (failingStore) Add(io.Reader, key.Mode) (key.Key, error) {
-	return key.Key{}, errors.New("disk trouble")
-}
-
 func TestFakeStore(t *testing.T) {
 	newFiles := func(t *testing.T) *Files { return NewFiles(filepath.Join(t.TempDir(), "store")) }
 
@@ -61,24 +57,6 @@ func TestFakeStore(t *testing.T) {
 		want := []key.Key{a, b, c}
 		slices.SortFunc(want, func(x, y key.Key) int { return strings.Compare(x.String(), y.String()) })
 		assert.Equal(t, want, f.Keys())
-	})
-
-	t.Run("Keys has the blobs that were added", func(t *testing.T) {
-		f := NewFakeStore(newFiles(t))
-
-		k, err := f.Add(strings.NewReader("added"), key.File)
-
-		require.NoError(t, err)
-		assert.Equal(t, []key.Key{k}, f.Keys())
-	})
-
-	t.Run("an Add that fails is not remembered", func(t *testing.T) {
-		f := NewFakeStore(failingStore{newFiles(t)})
-
-		_, err := f.Add(strings.NewReader("x"), key.File)
-
-		assert.ErrorContains(t, err, "disk trouble")
-		assert.Empty(t, f.Keys())
 	})
 
 	t.Run("a Put that fails is not remembered", func(t *testing.T) {

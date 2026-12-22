@@ -41,19 +41,6 @@ func (f *FakeStore) Put(k key.Key, r io.Reader) error {
 	return nil
 }
 
-// Add implements Store: it stores the bytes in s and, when that worked, remembers
-// the key.
-func (f *FakeStore) Add(r io.Reader, mode key.Mode) (key.Key, error) {
-	k, err := f.Store.Add(r, mode)
-	if err != nil {
-		return key.Key{}, err
-	}
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.keys[k] = true
-	return k, nil
-}
-
 // LocalPath implements Local: it is the path the store underneath gives, or
 // ErrNoLocalPath when that store has no files.
 func (f *FakeStore) LocalPath(k key.Key) (string, error) {

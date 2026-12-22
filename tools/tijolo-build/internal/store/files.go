@@ -36,10 +36,10 @@ var (
 // replace a blob that is already there. So a reader never sees half a blob, and
 // two writers of the same blob both succeed (the bytes are the same). The
 // directory is not synced after the link, so after a crash a blob may be missing
-// even though Put or Add returned: the store then says it is not there, which is a
-// miss. A Put or an Add that is killed leaves its file in TmpDir, with no lock on
-// it any more. Writing needs a file system that can lock files, and fails where
-// there is none (Windows, which is not supported yet).
+// even though Put returned: the store then says it is not there, which is a
+// miss. A Put that is killed leaves its file in TmpDir, with no lock on it any
+// more. Put needs a file system that can lock files, and fails where there is
+// none (Windows, which is not supported yet).
 type Files struct {
 	dir string
 }
@@ -70,38 +70,14 @@ func (f *Files) Put(k key.Key, r io.Reader) error {
 	if !k.Valid() {
 		return merrors.Errorf("cannot store under the invalid key %s", k)
 	}
-	_, err := f.write(r, k.Mode, &k)
-	return merrors.Wrap(err, merrors.WithMessagef("cannot store %s", k))
-}
-
-// Add implements Store: the key is made from the bytes as they are written, in the
-// domain d, so the bytes are read once and nothing can change between the key and
-// what is stored.
-func (f *Files) Add(r io.Reader, mode key.Mode) (key.Key, error) {
-	if !mode.Valid() {
-		return key.Key{}, merrors.Errorf("cannot store bytes with the invalid mode %s", mode)
-	}
-	k, err := f.write(r, mode, nil)
-	return k, merrors.Wrap(err, merrors.WithMessage("cannot add the bytes"))
-}
-
-// write stores the bytes of r as a blob of the mode and returns its key. When want
-// is not nil the bytes must have its sum, and the key is want; otherwise the key
-// is made from the bytes.
-func (f *Files) write(r io.Reader, mode key.Mode, want *key.Key) (key.Key, error) {
-	var k key.Key
+	final := f.path(k)
 	h := sha256.New()
 	write := func(w io.Writer) error {
 		if _, err := io.Copy(io.MultiWriter(w, h), r); err != nil {
 			return merrors.Wrap(err)
 		}
-		sum := [sha256.Size]byte(h.Sum(nil))
-		if want != nil && sum != want.Sum {
-			return merrors.Errorf("the bytes do not have the sum of %s", *want)
-		}
-		k = key.Key{Domain: key.Det, Mode: mode, Sum: sum}
-		if want != nil {
-			k = *want
+		if [sha256.Size]byte(h.Sum(nil)) != k.Sum {
+			return merrors.Errorf("the bytes do not have the sum of %s", k)
 		}
 		return nil
 	}
@@ -109,8 +85,7 @@ func (f *Files) write(r io.Reader, mode key.Mode, want *key.Key) (key.Key, error
 	// already there, which may be linked into worktrees (Write removes the temporary
 	// name afterwards).
 	promote := func(tmp string) error {
-		final := f.path(k)
-		if err := chmodErrHook.Apply(os.Chmod(tmp, perm(mode))); err != nil {
+		if err := chmodErrHook.Apply(os.Chmod(tmp, perm(k.Mode))); err != nil {
 			return merrors.Wrap(err)
 		}
 		if err := os.MkdirAll(filepath.Dir(final), 0o755); err != nil {
@@ -121,10 +96,7 @@ func (f *Files) write(r io.Reader, mode key.Mode, want *key.Key) (key.Key, error
 		}
 		return nil
 	}
-	if err := tmputil.Write(f.TmpDir(), write, promote); err != nil {
-		return key.Key{}, err
-	}
-	return k, nil
+	return merrors.Wrap(tmputil.Write(f.TmpDir(), write, promote), merrors.WithMessagef("cannot store %s", k))
 }
 
 // Open implements Store.
