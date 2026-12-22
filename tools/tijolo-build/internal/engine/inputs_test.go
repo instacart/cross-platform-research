@@ -1,0 +1,228 @@
+package engine
+
+import (
+	"errors"
+	"io"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"syscall"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	. "github.com/instacart/go-testsetup/testsetup"
+
+	"github.com/instacart/cross-platform-research/tools/tijolo-build/internal/key"
+	"github.com/instacart/cross-platform-research/tools/tijolo-build/internal/manifest"
+	"github.com/instacart/cross-platform-research/tools/tijolo-build/internal/store"
+)
+
+// noManifestStore is a store that cannot keep a manifest.
+type noManifestStore struct{ store.Store }
+
+func (s noManifestStore) Put(k key.Key, r io.Reader) error {
+	if k.Mode.IsFileset() {
+		return errors.New("disk trouble")
+	}
+	return s.Store.Put(k, r)
+}
+
+func TestAddInputs(t *testing.T) {
+	project := Let(t, func(t *testing.T) string { return t.TempDir() })
+	files := Let(t, func(t *testing.T) store.Store { return store.NewFiles(filepath.Join(t.TempDir(), "store")) })
+	// blob reads the blob of k from the store.
+	blob := func(t *testing.T, k key.Key) string {
+		t.Helper()
+		r, err := files().Open(k)
+		require.NoError(t, err)
+		defer r.Close()
+		data, err := io.ReadAll(r)
+		require.NoError(t, err)
+		return string(data)
+	}
+	// put makes the file name under root, with the mode.
+	put := func(t *testing.T, root, name, content string, mode os.FileMode) {
+		t.Helper()
+		path := filepath.Join(root, filepath.FromSlash(name))
+		require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
+		require.NoError(t, os.WriteFile(path, []byte(content), mode))
+		require.NoError(t, os.Chmod(path, mode)) // WriteFile applies the umask
+	}
+	out := func(name string) string { return filepath.Join(project(), outDir, name) }
+
+	t.Run("the files of a file and of a directory, with a key each, are in the store", func(t *testing.T) {
+		RunSetup(t)
+		put(t, project(), "top.txt", "top", 0o644)
+		put(t, project(), "src/a.txt", "A", 0o644)
+		put(t, project(), "src/sub/tool", "T", 0o755)
+
+		m, _, err := addInputs(files(), project(), []string{"top.txt", "src"})
+
+		require.NoError(t, err)
+		tool := plainFile("T")
+		tool.Mode = key.Exec
+		assert.Equal(t, map[string]key.Key{"top.txt": plainFile("top"), "src/a.txt": plainFile("A"), "src/sub/tool": tool}, m.Entries)
+		assert.Equal(t, "top", blob(t, plainFile("top")))
+		assert.Equal(t, "T", blob(t, tool))
+	})
+
+	t.Run("the manifest is in the store, under its key", func(t *testing.T) {
+		RunSetup(t)
+		put(t, project(), "a.txt", "A", 0o644)
+
+		m, mk, err := addInputs(files(), project(), []string{"a.txt"})
+
+		require.NoError(t, err)
+		want, err := m.Key()
+		require.NoError(t, err)
+		assert.Equal(t, want, mk)
+		stored, err := manifest.Decode([]byte(blob(t, mk)))
+		require.NoError(t, err)
+		assert.Equal(t, m, stored)
+	})
+
+	t.Run("the outputs of another target come in at their own relative paths", func(t *testing.T) {
+		RunSetup(t)
+		put(t, project(), "src.txt", "S", 0o644)
+		put(t, out("gen"), "a.txt", "A", 0o644)
+		put(t, out("gen"), "sub/b.txt", "B", 0o644)
+
+		m, _, err := addInputs(files(), project(), []string{"src.txt", ":gen"})
+
+		require.NoError(t, err)
+		assert.Equal(t, map[string]key.Key{"src.txt": plainFile("S"), "a.txt": plainFile("A"), "sub/b.txt": plainFile("B")}, m.Entries)
+		assert.Equal(t, "B", blob(t, plainFile("B")))
+	})
+
+	t.Run("a directory with no files brings nothing", func(t *testing.T) {
+		RunSetup(t)
+		require.NoError(t, os.MkdirAll(filepath.Join(project(), "src", "empty"), 0o755))
+		require.NoError(t, os.MkdirAll(out("dep/left/by/an/earlier/version"), 0o755))
+		put(t, project(), "src/full/f", "x", 0o644)
+
+		m, _, err := addInputs(files(), project(), []string{"src", ":dep"})
+
+		require.NoError(t, err)
+		assert.Equal(t, map[string]key.Key{"src/full/f": plainFile("x")}, m.Entries)
+	})
+
+	t.Run("no inputs, or inputs with no files, are a manifest of no files", func(t *testing.T) {
+		for name, inputs := range map[string][]string{"no inputs": nil, "a directory with no files": {"src"}} {
+			t.Run(name, func(t *testing.T) {
+				RunSetup(t)
+				require.NoError(t, os.MkdirAll(filepath.Join(project(), "src"), 0o755))
+
+				m, _, err := addInputs(files(), project(), inputs)
+
+				require.NoError(t, err)
+				assert.Empty(t, m.Entries)
+			})
+		}
+	})
+
+	t.Run("an input that is not in the project is an error", func(t *testing.T) {
+		RunSetup(t)
+
+		_, _, err := addInputs(files(), project(), []string{"missing"})
+
+		assert.ErrorContains(t, err, "input missing does not exist in the project")
+	})
+
+	t.Run("the outputs of a target that did not run before are an error", func(t *testing.T) {
+		RunSetup(t)
+
+		_, _, err := addInputs(files(), project(), []string{":gen"})
+
+		assert.ErrorContains(t, err, "input :gen")
+		assert.ErrorContains(t, err, "the outputs of target gen are not in tj-out/gen: it did not run before")
+	})
+
+	t.Run("a path that two inputs provide is an error, even for the same file", func(t *testing.T) {
+		RunSetup(t)
+		put(t, project(), "src/x.txt", "3", 0o644)
+		put(t, out("one"), "x.txt", "1", 0o644)
+		put(t, out("two"), "x.txt", "2", 0o644)
+
+		_, _, nested := addInputs(files(), project(), []string{"src", "src/x.txt"})
+		_, _, targets := addInputs(files(), project(), []string{":one", ":two"})
+
+		assert.ErrorContains(t, nested, "src/x.txt is given twice")
+		assert.ErrorContains(t, nested, "input src/x.txt")
+		assert.ErrorContains(t, targets, "x.txt is given twice")
+		assert.ErrorContains(t, targets, "input :two")
+	})
+
+	t.Run("a path that is a file in one input and a directory in another is an error", func(t *testing.T) {
+		RunSetup(t)
+		put(t, project(), "a", "file", 0o644)
+		put(t, out("gen"), "a/b", "inside", 0o644)
+
+		_, _, err := addInputs(files(), project(), []string{"a", ":gen"})
+
+		assert.ErrorContains(t, err, "cannot make the key of its inputs")
+	})
+
+	t.Run("something that cannot be read is an error naming it", func(t *testing.T) {
+		RunSetup(t)
+		if os.Geteuid() == 0 {
+			t.Skip("permissions do not apply to root")
+		}
+		put(t, project(), "locked/x", "x", 0o644)
+		put(t, project(), "secret", "x", 0o644)
+		put(t, project(), "tree/inner/y", "y", 0o644)
+		require.NoError(t, os.Chmod(filepath.Join(project(), "secret"), 0))
+		require.NoError(t, os.Chmod(filepath.Join(project(), "locked"), 0))
+		require.NoError(t, os.Chmod(filepath.Join(project(), "tree", "inner"), 0))
+		t.Cleanup(func() {
+			_ = os.Chmod(filepath.Join(project(), "locked"), 0o755)
+			_ = os.Chmod(filepath.Join(project(), "tree", "inner"), 0o755)
+		})
+
+		_, _, dir := addInputs(files(), project(), []string{"locked/x"})
+		_, _, file := addInputs(files(), project(), []string{"secret"})
+		_, _, walk := addInputs(files(), project(), []string{"tree"})
+
+		for _, err := range []error{dir, file, walk} {
+			require.ErrorIs(t, err, fs.ErrPermission)
+		}
+		assert.ErrorContains(t, dir, "input locked/x")
+		assert.ErrorContains(t, file, "secret")
+		assert.ErrorContains(t, walk, "input tree")
+	})
+
+	t.Run("a link, or a file that is not a regular file, is an error", func(t *testing.T) {
+		RunSetup(t)
+		put(t, project(), "src/f", "x", 0o644)
+		require.NoError(t, syscall.Mkfifo(filepath.Join(project(), "src", "pipe"), 0o644))
+		require.NoError(t, os.Symlink("src", filepath.Join(project(), "link")))
+
+		_, _, pipe := addInputs(files(), project(), []string{"src"})
+		_, _, link := addInputs(files(), project(), []string{"link"})
+
+		assert.ErrorContains(t, pipe, "src/pipe is not a regular file or a directory")
+		assert.ErrorContains(t, link, "link is a symlink")
+	})
+
+	t.Run("a file that a manifest cannot hold is an error", func(t *testing.T) {
+		RunSetup(t)
+		put(t, project(), `a\b`, "x", 0o644)
+
+		_, _, err := addInputs(files(), project(), []string{`a\b`})
+
+		assert.ErrorContains(t, err, "cannot make the key of its inputs")
+		assert.ErrorContains(t, err, "the path has a backslash")
+	})
+
+	t.Run("a store that cannot keep the manifest is an error", func(t *testing.T) {
+		ModifyLet(t, files, func(t *testing.T, super func() store.Store) store.Store { return noManifestStore{super()} })
+		RunSetup(t)
+		put(t, project(), "a.txt", "A", 0o644)
+
+		_, _, err := addInputs(files(), project(), []string{"a.txt"})
+
+		assert.ErrorContains(t, err, "cannot keep the manifest of its inputs")
+		assert.ErrorContains(t, err, "disk trouble")
+	})
+}
