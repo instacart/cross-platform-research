@@ -1,0 +1,4 @@
+# an env entry needs a name
+exit_code: 1
+stderr:
+  contains: ['env entry "=v" must be NAME or NAME=value']

@@ -72,6 +72,10 @@ type execSpec struct {
 	// relative to the directory it runs in. They are copied out to
 	// tj-out/<target>/ in the project directory.
 	Outputs []string `yaml:"outputs"`
+	// Env is the environment the command sees, and all of it: NAME takes the
+	// value NAME has in the environment of tj (and is left out when it has
+	// none), and NAME=value sets it.
+	Env []string `yaml:"env"`
 }
 
 // Target is one thing to build.
@@ -221,6 +225,20 @@ func checkExec(t Target) error {
 	spec := t.Spec.(*execSpec)
 	if strings.TrimSpace(spec.Command) == "" {
 		return merrors.Errorf("%s: target %s is of kind exec and needs a command", configFile, t.Name)
+	}
+	names := map[string]bool{}
+	for _, e := range spec.Env {
+		name, _, _ := strings.Cut(e, "=")
+		if strings.ContainsRune(e, 0) {
+			return merrors.Errorf("%s: target %s: env entry %q has a NUL byte", configFile, t.Name, e)
+		}
+		if name == "" {
+			return merrors.Errorf("%s: target %s: env entry %q must be NAME or NAME=value", configFile, t.Name, e)
+		}
+		if names[name] {
+			return merrors.Errorf("%s: target %s: env lists %q twice", configFile, t.Name, name)
+		}
+		names[name] = true
 	}
 	for field, paths := range map[string][]string{"inputs": spec.Inputs, "outputs": spec.Outputs} {
 		seen := map[string]bool{}

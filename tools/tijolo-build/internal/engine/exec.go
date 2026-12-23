@@ -57,7 +57,8 @@ func runExec(ctx context.Context, o Options, rd *runDir, t Target) (manifest.Man
 	if err := store.Materialize(ctx, rd.cache.store, inputs, worktree, store.Private); err != nil {
 		return manifest.Manifest{}, merrors.Wrap(err, merrors.WithMessagef("target %s: cannot fill its worktree", t.Name))
 	}
-	action := actionKeyOf(inputs, t, spec, o.Env)
+	env := commandEnv(spec.Env, o.Env)
+	action := actionKeyOf(inputs, t, spec, env)
 
 	// An action that was answered before is not run again: its outputs come from
 	// the cache. A file that went away since the lookup also makes it a miss.
@@ -79,10 +80,7 @@ func runExec(ctx context.Context, o Options, rd *runDir, t Target) (manifest.Man
 	rd.ran.Add(1)
 	cmd := exec.CommandContext(ctx, "/bin/sh", "-c", spec.Command)
 	cmd.Dir = worktree
-	cmd.Env = o.Env
-	if cmd.Env == nil {
-		cmd.Env = []string{} // nil would make os/exec inherit the process environment
-	}
+	cmd.Env = env // never nil: that would make os/exec inherit the process environment
 	// Cancelling ctx stops the whole process group of the shell (within the
 	// grace period of killGroupOnCancel; this delay must stay longer than it),
 	// but a command that left the group may keep the output streams open, so do

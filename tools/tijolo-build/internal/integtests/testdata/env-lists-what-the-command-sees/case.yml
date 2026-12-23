@@ -1,0 +1,5 @@
+# the command sees what its env lists and nothing else: TZ comes from tj, FIXED is
+# set, and the rest of the environment of tj (LC_ALL, HOME) is not there
+args: [build]
+outputs_matching:
+  - tj-out/show/seen.txt

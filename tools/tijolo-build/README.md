@@ -62,14 +62,18 @@ targets:
     inputs: [a]          # files and directories of the project the command needs
     command: cp a b
     outputs: [b]         # what the command must create
+    env: [TZ, MODE=fast] # the environment the command sees (optional)
 ```
 
 The command does not run in the project directory. `tj` makes a private temporary directory
 (`<temp>/tj-<random>/worktree`), copies the declared `inputs` into it, runs the command there
 and, if it succeeds, copies the declared `outputs` to `tj-out/<target>/` in the project
 (replacing what an earlier run left there, and leaving it alone if collecting fails).
-The command therefore sees only its inputs;
-the project directory is not changed except for `tj-out`, which ignores itself: `tj` puts a
+The command therefore sees only its inputs, and only the environment its `env` lists: `NAME` takes
+the value `NAME` has in the environment of `tj` (and is left out when it has none), and
+`NAME=value` sets it. Without `env` the command sees an empty environment (the shell then uses its
+own default `PATH`); list `PATH` to give it the one of `tj`.
+The project directory is not changed except for `tj-out`, which ignores itself: `tj` puts a
 `.gitignore` containing `*` in it when it creates it (unless there is one already), so git never
 shows the outputs. A declared input that does not
 exist, or a declared output that the command did not create, is an error. Paths are
@@ -206,10 +210,9 @@ replaced) and its key is the same as when it ran. If a file of the outputs is no
 cache, the target runs. The worktree of the target is still made first, because the key of the
 action comes from its files. A file copied into a worktree or into `tj-out` is 0755 if its owner can
 execute it and 0644 otherwise, whether it came from a run or from the cache. Nothing is ever removed
-from the cache yet. The environment is part of the key as the command sees it, which is the
-environment of `tj`, so a variable that changes from one run to the next (a session id, say) makes a
-new action each time; an allow-list is for later. The key of an action is always made,
-so a target that has an input file whose path a fileset cannot hold (a backslash, or bytes that are
+from the cache yet. The environment is part of the key as the command sees it (the `env` list
+resolved), so a variable of `tj` that is not listed (a session id, say) changes nothing. The key of
+an action is always made, so a target that has an input file whose path a fileset cannot hold (a backslash, or bytes that are
 not UTF-8 in the name) fails, as one with such an output does. The cache directory must be on a
 local file system (Windows and network file systems such as NFS are not supported yet). Without a
 home directory (and without `XDG_CACHE_HOME`) `tj` says so and does not run: it needs a cache. If the

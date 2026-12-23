@@ -70,11 +70,14 @@ func TestExec(t *testing.T) {
 	dir := Let(t, func(t *testing.T) string { return t.TempDir() })
 	tempDir := Let(t, func(t *testing.T) string { return t.TempDir() })
 	var stdout, stderr bytes.Buffer
-	var env []string
+	// env is the environment of tj, and listed is the env list of the targets
+	// that the cache tests run: EXTRA is the variable they change.
+	var env, listed []string
 	AddSetup(t, func(t *testing.T) {
 		stdout.Reset()
 		stderr.Reset()
 		env = []string{"PATH=/usr/bin:/bin"}
+		listed = []string{"EXTRA"}
 	})
 	runSpec := func(spec *execSpec) error {
 		return inRunDir(context.Background(), Options{Dir: dir(), TempDir: tempDir(), Env: env, Stdout: &stdout, Stderr: &stderr},
@@ -121,7 +124,7 @@ func TestExec(t *testing.T) {
 		runWith := func(command string) {
 			t.Helper()
 			_, err := inRunDirKey(context.Background(), Options{Dir: dir(), TempDir: tempDir(), Store: s, Actions: actions, Env: env, Stdout: &stdout, Stderr: &stderr},
-				Target{Name: "t", Kind: "exec", Spec: &execSpec{Base: Base{Name: "t", Kind: "exec"}, Inputs: []string{"a"}, Command: command, Outputs: []string{"b"}}})
+				Target{Name: "t", Kind: "exec", Spec: &execSpec{Base: Base{Name: "t", Kind: "exec"}, Inputs: []string{"a"}, Command: command, Outputs: []string{"b"}, Env: listed}})
 			require.NoError(t, err)
 		}
 
@@ -172,7 +175,7 @@ func TestExec(t *testing.T) {
 	}
 	runCached := func(s store.Store, actions actioncache.ActionCache, command string, outputs []string) (manifest.Manifest, error) {
 		return inRunDirKey(context.Background(), Options{Dir: dir(), TempDir: tempDir(), Store: s, Actions: actions, Env: env, Stdout: &stdout, Stderr: &stderr},
-			Target{Name: "t", Kind: "exec", Spec: &execSpec{Base: Base{Name: "t", Kind: "exec"}, Inputs: []string{"a"}, Command: "echo x >> " + count() + "; " + command, Outputs: outputs}})
+			Target{Name: "t", Kind: "exec", Spec: &execSpec{Base: Base{Name: "t", Kind: "exec"}, Inputs: []string{"a"}, Command: "echo x >> " + count() + "; " + command, Outputs: outputs, Env: listed}})
 	}
 	cached := func(t *testing.T, s store.Store, actions actioncache.ActionCache, command string, outputs []string) manifest.Manifest {
 		t.Helper()
@@ -602,24 +605,39 @@ func TestExec(t *testing.T) {
 		assert.Contains(t, err.Error(), "Options.TempDir is empty")
 	})
 
-	t.Run("the command gets only the environment of the options", func(t *testing.T) {
+	t.Run("the command sees what its env lists and nothing else", func(t *testing.T) {
 		RunSetup(t)
-		env = []string{"PATH=/usr/bin:/bin", "FOO=bar"}
+		env = []string{"PATH=/usr/bin:/bin", "FOO=bar", "OTHER=x", "FOO=last"}
 		t.Setenv("FROM_THE_PROCESS", "leaked")
 
-		require.NoError(t, runSpec(&execSpec{Command: "echo $FOO ${FROM_THE_PROCESS-unset} > out", Outputs: []string{"out"}}))
+		require.NoError(t, runSpec(&execSpec{
+			Command: "echo $FOO ${OTHER-unset} ${NOT_IN_TJ-unset} $SET ${FROM_THE_PROCESS-unset} ${PATH+path} > out",
+			Outputs: []string{"out"},
+			Env:     []string{"FOO", "NOT_IN_TJ", "SET=set=1"},
+		}))
 
-		assert.Equal(t, "bar unset\n", output(t, "out"))
+		assert.Equal(t, "last unset unset set=1 unset path\n", output(t, "out"))
 	})
 
-	t.Run("a nil environment is an empty one", func(t *testing.T) {
+	t.Run("a command with no env list sees an empty environment", func(t *testing.T) {
 		RunSetup(t)
-		env = nil
 		t.Setenv("FROM_THE_PROCESS", "leaked")
 
 		require.NoError(t, runSpec(&execSpec{Command: "echo ${FROM_THE_PROCESS-unset} > out", Outputs: []string{"out"}}))
 
 		assert.Equal(t, "unset\n", output(t, "out"))
+	})
+
+	t.Run("the environment of tj does not change the key of the variables not listed", func(t *testing.T) {
+		RunSetup(t)
+		writeProject(t, "a", "hello")
+		s, actions := fakes(t)
+		cached(t, s, actions, "cp a b", []string{"b"})
+
+		env = append(env, "NOT_LISTED=1")
+		cached(t, s, actions, "cp a b", []string{"b"})
+
+		assert.Equal(t, 1, runCount(t))
 	})
 
 	t.Run("a cancelled run does not wait for a command that keeps the streams open", func(t *testing.T) {
