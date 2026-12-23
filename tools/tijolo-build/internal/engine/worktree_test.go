@@ -390,112 +390,6 @@ func TestWorktree(t *testing.T) {
 		})
 	})
 
-	t.Run("copyInputs", func(t *testing.T) {
-		t.Run("a copy has the permission of a plain file or of an executable, whatever the original had", func(t *testing.T) {
-			RunSetup(t)
-			write(t, project(), "private", "p")
-			write(t, project(), "script", "s")
-			require.NoError(t, os.Chmod(filepath.Join(project(), "private"), 0o600))
-			require.NoError(t, os.Chmod(filepath.Join(project(), "script"), 0o710))
-
-			require.NoError(t, copyInputs(project(), worktree(), []string{"private", "script"}))
-
-			for name, want := range map[string]os.FileMode{"private": 0o644, "script": 0o755} {
-				info, err := os.Stat(filepath.Join(worktree(), name))
-				require.NoError(t, err)
-				assert.Equal(t, want, info.Mode().Perm(), name)
-			}
-		})
-
-		t.Run("an input that cannot be looked at is an error naming it", func(t *testing.T) {
-			RunSetup(t)
-			write(t, project(), "locked/x", "x")
-			lock(t, filepath.Join(project(), "locked"), 0)
-
-			err := copyInputs(project(), worktree(), []string{"locked/x"})
-
-			assertDenied(t, err, "locked")
-			assert.Contains(t, err.Error(), "input locked/x")
-		})
-
-		t.Run("a directory with something that cannot be read is an error", func(t *testing.T) {
-			RunSetup(t)
-			write(t, project(), "src/ok", "ok")
-			write(t, project(), "src/locked/x", "x")
-			lock(t, filepath.Join(project(), "src", "locked"), 0)
-
-			assertDenied(t, copyInputs(project(), worktree(), []string{"src"}), "locked")
-		})
-
-		t.Run("a file that cannot be read is an error", func(t *testing.T) {
-			RunSetup(t)
-			write(t, project(), "secret", "x")
-			lock(t, filepath.Join(project(), "secret"), 0)
-
-			err := copyInputs(project(), worktree(), []string{"secret"})
-
-			assertDenied(t, err, "secret")
-			assert.NoFileExists(t, filepath.Join(worktree(), "secret"), "nothing half copied is left under that name")
-		})
-
-		t.Run("a path that a directory and a file inside it both provide is an error, not an overwrite", func(t *testing.T) {
-			RunSetup(t)
-			write(t, project(), "src/x.txt", "3")
-
-			err := copyInputs(project(), worktree(), []string{"src", "src/x.txt"})
-
-			require.Error(t, err)
-			assert.Contains(t, err.Error(), "src/x.txt is given twice")
-		})
-
-		t.Run("a directory with no files in it is not copied, and one with files in it is", func(t *testing.T) {
-			RunSetup(t)
-			require.NoError(t, os.MkdirAll(filepath.Join(project(), "src", "empty"), 0o755))
-			require.NoError(t, os.MkdirAll(filepath.Join(project(), "src", "nested", "empty"), 0o755))
-			write(t, project(), "src/full/f", "x")
-
-			require.NoError(t, copyInputs(project(), worktree(), []string{"src"}))
-
-			assert.FileExists(t, filepath.Join(worktree(), "src", "full", "f"))
-			assert.NoDirExists(t, filepath.Join(worktree(), "src", "empty"))
-			assert.NoDirExists(t, filepath.Join(worktree(), "src", "nested"))
-		})
-
-		t.Run("the outputs of another target are copied without its directories that have no files", func(t *testing.T) {
-			RunSetup(t)
-			outRoot := filepath.Join(project(), outDir)
-			write(t, outRoot, "dep/full/f", "x")
-			require.NoError(t, os.MkdirAll(filepath.Join(outRoot, "dep", "left", "by", "an", "earlier", "version"), 0o755))
-
-			require.NoError(t, copyInputs(project(), worktree(), []string{":dep"}))
-
-			assert.FileExists(t, filepath.Join(worktree(), "full", "f"))
-			assert.NoDirExists(t, filepath.Join(worktree(), "left"))
-		})
-
-		t.Run("an input that is a directory with no files gives an empty worktree", func(t *testing.T) {
-			RunSetup(t)
-			require.NoError(t, os.MkdirAll(filepath.Join(project(), "src"), 0o755))
-
-			require.NoError(t, copyInputs(project(), worktree(), []string{"src"}))
-
-			entries, err := os.ReadDir(worktree())
-			require.NoError(t, err)
-			assert.Empty(t, entries)
-		})
-
-		t.Run("something that is not a file or a directory is an error", func(t *testing.T) {
-			RunSetup(t)
-			require.NoError(t, os.MkdirAll(filepath.Join(project(), "src"), 0o755))
-			require.NoError(t, syscall.Mkfifo(filepath.Join(project(), "src", "pipe"), 0o644))
-
-			err := copyInputs(project(), worktree(), []string{"src"})
-
-			require.Error(t, err)
-			assert.Contains(t, err.Error(), "src/pipe is not a regular file or a directory")
-		})
-	})
-
 	t.Run("the steps of a copy that nothing but a failing disk breaks", func(t *testing.T) {
 		hooks := map[string]errInjector{
 			"looking at a file":    copyInfoErrHook,
@@ -506,10 +400,10 @@ func TestWorktree(t *testing.T) {
 		for name, hook := range hooks {
 			t.Run(name, func(t *testing.T) {
 				RunSetup(t)
-				write(t, project(), "src/f", "x")
+				write(t, worktree(), "src/f", "x")
 				hook.WithError(errors.New("disk trouble")).SetupInTest(t)
 
-				err := copyInputs(project(), worktree(), []string{"src"})
+				_, err := extractOutputs(context.Background(), io.Discard, worktree(), project(), "t", []string{"src"}, nil)
 
 				require.Error(t, err)
 				assert.Contains(t, err.Error(), "disk trouble")
@@ -529,44 +423,6 @@ func TestWorktree(t *testing.T) {
 		entries, readErr := os.ReadDir(filepath.Join(project(), "tj-out"))
 		require.NoError(t, readErr)
 		assert.Len(t, entries, 1, "only the (empty) ignore file, no staging directory")
-	})
-
-	t.Run("the outputs of another target", func(t *testing.T) {
-		t.Run("land in the worktree at their own relative paths", func(t *testing.T) {
-			RunSetup(t)
-			write(t, project(), "tj-out/gen/a.txt", "A")
-			write(t, project(), "tj-out/gen/sub/b.txt", "B")
-			write(t, project(), "src.txt", "S")
-
-			require.NoError(t, copyInputs(project(), worktree(), []string{"src.txt", ":gen"}))
-
-			for name, want := range map[string]string{"src.txt": "S", "a.txt": "A", "sub/b.txt": "B"} {
-				got, err := os.ReadFile(filepath.Join(worktree(), filepath.FromSlash(name)))
-				require.NoError(t, err)
-				assert.Equal(t, want, string(got), name)
-			}
-		})
-
-		t.Run("that did not run before are an error", func(t *testing.T) {
-			RunSetup(t)
-
-			err := copyInputs(project(), worktree(), []string{":gen"})
-
-			require.Error(t, err)
-			assert.Contains(t, err.Error(), "the outputs of target gen are not in tj-out/gen: it did not run before")
-			assert.Contains(t, err.Error(), "input :gen")
-		})
-	})
-
-	t.Run("a path that two targets provide is an error, not an overwrite", func(t *testing.T) {
-		RunSetup(t)
-		write(t, project(), "tj-out/one/x.txt", "1")
-		write(t, project(), "tj-out/two/x.txt", "2")
-
-		err := copyInputs(project(), worktree(), []string{":one", ":two"})
-
-		require.Error(t, err)
-		assert.Contains(t, err.Error(), "x.txt is given twice")
 	})
 
 	t.Run("extractOutputs", func(t *testing.T) {
@@ -746,6 +602,27 @@ func TestWorktree(t *testing.T) {
 			lock(t, filepath.Join(worktree(), "d", "locked"), 0)
 
 			assertDenied(t, errOf(extractOutputs(context.Background(), io.Discard, worktree(), project(), "t", []string{"d"}, nil)), "locked")
+			assert.NoDirExists(t, filepath.Join(out(), "t"))
+		})
+
+		t.Run("an output file that cannot be read is an error", func(t *testing.T) {
+			RunSetup(t)
+			write(t, worktree(), "secret", "x")
+			lock(t, filepath.Join(worktree(), "secret"), 0)
+
+			assertDenied(t, errOf(extractOutputs(context.Background(), io.Discard, worktree(), project(), "t", []string{"secret"}, nil)), "secret")
+			assert.NoDirExists(t, filepath.Join(out(), "t"))
+		})
+
+		t.Run("an output that is not a file or a directory is an error", func(t *testing.T) {
+			RunSetup(t)
+			write(t, worktree(), "d/ok", "ok")
+			require.NoError(t, syscall.Mkfifo(filepath.Join(worktree(), "d", "pipe"), 0o644))
+
+			_, err := extractOutputs(context.Background(), io.Discard, worktree(), project(), "t", []string{"d"}, nil)
+
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "d/pipe is not a regular file or a directory")
 			assert.NoDirExists(t, filepath.Join(out(), "t"))
 		})
 

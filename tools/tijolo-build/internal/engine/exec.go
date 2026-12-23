@@ -32,10 +32,10 @@ func runTarget(ctx context.Context, o Options, rd *runDir, t Target) (manifest.M
 	return k.run(ctx, o, rd, t)
 }
 
-// runExec runs an exec target: it copies the declared inputs into a fresh
-// worktree, runs the command there with the shell and the environment of the
-// options, copies the declared outputs to tj-out/<target>/ in the project and
-// removes the worktree. The command sees only its inputs.
+// runExec runs an exec target: it puts the declared inputs in the store and makes
+// a fresh worktree from them, runs the command there with the shell and the
+// environment of the options, copies the declared outputs to tj-out/<target>/ in
+// the project and removes the worktree. The command sees only its inputs.
 func runExec(ctx context.Context, o Options, rd *runDir, t Target) (manifest.Manifest, error) {
 	spec := t.Spec.(*execSpec)
 	worktree, remove, err := rd.newWorktree(t.Name)
@@ -47,15 +47,17 @@ func runExec(ctx context.Context, o Options, rd *runDir, t Target) (manifest.Man
 			fmt.Fprintf(o.Stderr, "tj: target %s: cannot remove its worktree: %v\n", t.Name, err)
 		}
 	}()
-	if err := copyInputs(o.Dir, worktree, spec.Inputs); err != nil {
-		return manifest.Manifest{}, merrors.Wrap(err, merrors.WithMessagef("target %s: cannot copy its inputs", t.Name))
-	}
-
-	// The key of the action is made now, from the files the command will see.
-	action, err := actionKeyOf(worktree, t, spec, o.Env)
+	// The files the command will see are put in the store first, and the worktree
+	// is made from them: what the command sees is what the key of the action says,
+	// whatever happens to the project meanwhile.
+	_, inputs, err := addInputs(rd.cache.store, o.Dir, spec.Inputs)
 	if err != nil {
-		return manifest.Manifest{}, merrors.Wrap(err, merrors.WithMessagef("target %s: cannot make the key of its action", t.Name))
+		return manifest.Manifest{}, merrors.Wrap(err, merrors.WithMessagef("target %s: cannot collect its inputs", t.Name))
 	}
+	if err := store.Materialize(ctx, rd.cache.store, inputs, worktree, store.Private); err != nil {
+		return manifest.Manifest{}, merrors.Wrap(err, merrors.WithMessagef("target %s: cannot fill its worktree", t.Name))
+	}
+	action := actionKeyOf(inputs, t, spec, o.Env)
 
 	// An action that was answered before is not run again: its outputs come from
 	// the cache. A file that went away since the lookup also makes it a miss.

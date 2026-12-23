@@ -213,39 +213,6 @@ func (r *runDir) close() error {
 	return err
 }
 
-// copyInputs copies the inputs of a target from the project into the worktree,
-// at the same relative paths.
-func copyInputs(projectDir, worktree string, inputs []string) error {
-	project := os.DirFS(projectDir)
-	for _, in := range inputs {
-		if name, ok := strings.CutPrefix(in, ":"); ok {
-			if err := copyOutputsOf(projectDir, worktree, name); err != nil {
-				return merrors.Wrap(err, merrors.WithMessagef("input %s", in))
-			}
-			continue
-		}
-		if err := checkSource(projectDir, in); errors.Is(err, fs.ErrNotExist) {
-			return merrors.Errorf("input %s does not exist in the project", in)
-		} else if err != nil {
-			return merrors.Wrap(err, merrors.WithMessagef("input %s", in))
-		}
-		if err := copyTree(project, in, worktree); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-// copyOutputsOf copies the outputs of the target name, which ran earlier and
-// left them in tj-out/<name>, into the worktree at their own relative paths.
-func copyOutputsOf(projectDir, worktree, name string) error {
-	dir := filepath.Join(projectDir, outDir, name)
-	if _, err := os.Lstat(dir); errors.Is(err, fs.ErrNotExist) {
-		return merrors.Errorf("the outputs of target %s are not in %s: it did not run before", name, filepath.Join(outDir, name))
-	}
-	return copyTree(os.DirFS(dir), ".", worktree)
-}
-
 // extractOutputs copies the outputs of a target from the worktree to
 // <projectDir>/tj-out/<target>/ and returns what they are: the manifest of the
 // files, which has the key of the fileset they make (its Key is checked here, so a

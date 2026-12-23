@@ -429,7 +429,7 @@ func TestRun(t *testing.T) {
 		res := Run(context.Background(), Options{Dir: dir(), TempDir: tempDir(), CacheDir: filepath.Join(blocker, "cache"), Env: env, Stdout: &stdout, Stderr: &stderr})
 
 		assert.Equal(t, 1, res.ExitCode)
-		assert.Contains(t, stderr.String(), "target app: cannot look up its action")
+		assert.Contains(t, stderr.String(), "target app: cannot collect its inputs")
 		assert.NoFileExists(t, filepath.Join(dir(), "tj-out", "app", "b"), "the command did not run")
 	})
 

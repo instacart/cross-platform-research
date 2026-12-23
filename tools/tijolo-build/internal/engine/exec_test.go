@@ -54,6 +54,18 @@ func (unwritableActions) Put(actioncache.ActionKey, actioncache.Result) error {
 	return errors.New("the records cannot be written")
 }
 
+// cancelOnGet is an action cache that cancels a context when it is asked for an
+// action, and has no record of it.
+type cancelOnGet struct {
+	actioncache.ActionCache
+	cancel context.CancelFunc
+}
+
+func (c cancelOnGet) Get(actioncache.ActionKey) (actioncache.Result, error) {
+	c.cancel()
+	return actioncache.Result{}, actioncache.ErrNotFound
+}
+
 func TestExec(t *testing.T) {
 	dir := Let(t, func(t *testing.T) string { return t.TempDir() })
 	tempDir := Let(t, func(t *testing.T) string { return t.TempDir() })
@@ -231,13 +243,13 @@ func TestExec(t *testing.T) {
 		RunSetup(t)
 		writeProject(t, "a", "hello")
 		s, actions := fakes(t)
-		cached(t, s, actions, "cp a b", []string{"b"})
+		cached(t, s, actions, "tr a-z A-Z < a > b", []string{"b"})
 		require.NoError(t, os.RemoveAll(filepath.Join(dir(), "tj-out")))
 
-		cached(t, flakyStore{Store: s, hide: func(k key.Key) bool { return k == plainFile("hello") }}, actions, "cp a b", []string{"b"})
+		cached(t, flakyStore{Store: s, hide: func(k key.Key) bool { return k == plainFile("HELLO") }}, actions, "tr a-z A-Z < a > b", []string{"b"})
 
 		assert.Equal(t, 2, runCount(t), "a miss: the command ran")
-		assert.Equal(t, "hello", output(t, "b"))
+		assert.Equal(t, "HELLO", output(t, "b"))
 	})
 
 	t.Run("outputs that cannot be restored fail the target and the command does not run", func(t *testing.T) {
@@ -259,16 +271,16 @@ func TestExec(t *testing.T) {
 		RunSetup(t)
 		writeProject(t, "a", "hello")
 		s, actions := fakes(t)
-		cached(t, s, actions, "cp a b", []string{"b"})
+		cached(t, s, actions, "tr a-z A-Z < a > b", []string{"b"})
 
-		m := cached(t, flakyStore{Store: s, gone: func(k key.Key) bool { return k == plainFile("hello") }}, actions, "cp a b", []string{"b"})
+		m := cached(t, flakyStore{Store: s, gone: func(k key.Key) bool { return k == plainFile("HELLO") }}, actions, "tr a-z A-Z < a > b", []string{"b"})
 
 		assert.Equal(t, 2, runCount(t), "the command ran")
-		assert.Equal(t, plainFile("hello"), m.Entries["b"])
-		assert.Equal(t, "hello", output(t, "b"))
+		assert.Equal(t, plainFile("HELLO"), m.Entries["b"])
+		assert.Equal(t, "HELLO", output(t, "b"))
 	})
 
-	t.Run("a worktree that cannot be keyed fails the target before its command runs", func(t *testing.T) {
+	t.Run("inputs that cannot be keyed fail the target before its command runs", func(t *testing.T) {
 		RunSetup(t)
 		writeProject(t, `a\b`, "x")
 
@@ -276,8 +288,33 @@ func TestExec(t *testing.T) {
 			Target{Name: "t", Kind: "exec", Spec: &execSpec{Base: Base{Name: "t", Kind: "exec"}, Inputs: []string{`a\b`}, Command: "touch ran", Outputs: []string{"ran"}}})
 
 		require.Error(t, err)
-		assert.Contains(t, err.Error(), "target t: cannot make the key of its action")
+		assert.Contains(t, err.Error(), "target t: cannot collect its inputs")
+		assert.Contains(t, err.Error(), "cannot make the key of its inputs")
 		assert.NoFileExists(t, filepath.Join(dir(), "tj-out", "t", "ran"))
+	})
+
+	t.Run("a cache that cannot be looked at fails the target before its command runs", func(t *testing.T) {
+		RunSetup(t)
+		writeProject(t, "a", "hello")
+		s, actions := fakes(t)
+
+		_, err := runCached(s, failingActions{actions}, "cp a b", []string{"b"})
+
+		assert.ErrorContains(t, err, "target t: cannot look up its action")
+		assert.ErrorContains(t, err, "the records are unreadable")
+		assert.Equal(t, 0, runCount(t), "the command did not run")
+	})
+
+	t.Run("a worktree that cannot be filled fails the target before its command runs", func(t *testing.T) {
+		RunSetup(t)
+		writeProject(t, "a", "hello")
+		s, actions := fakes(t)
+
+		_, err := runCached(flakyStore{Store: s, hide: func(k key.Key) bool { return k == plainFile("hello") }}, actions, "cp a b", []string{"b"})
+
+		require.ErrorIs(t, err, store.ErrNotFound)
+		assert.ErrorContains(t, err, "target t: cannot fill its worktree")
+		assert.Equal(t, 0, runCount(t), "the command did not run")
 	})
 
 	t.Run("the command prints to the engine's streams, each line with the name of the target", func(t *testing.T) {
@@ -467,9 +504,11 @@ func TestExec(t *testing.T) {
 	t.Run("a command that cannot be started is an error that says so", func(t *testing.T) {
 		RunSetup(t)
 		ctx, cancel := context.WithCancel(context.Background())
-		cancel() // already cancelled: the command is never started
+		s, actions := fakes(t)
 
-		err := inRunDir(ctx, Options{Dir: dir(), TempDir: tempDir(), Env: env, Stdout: &stdout, Stderr: &stderr},
+		// The context is cancelled when the action is looked up, after the worktree
+		// is made: the command is never started.
+		err := inRunDir(ctx, Options{Dir: dir(), TempDir: tempDir(), Store: s, Actions: cancelOnGet{actions, cancel}, Env: env, Stdout: &stdout, Stderr: &stderr},
 			Target{Name: "t", Kind: "exec", Spec: &execSpec{Command: "true"}})
 
 		require.Error(t, err)
