@@ -38,10 +38,10 @@ type Options struct {
 	// A cache is required: give CacheDir, or Store and Actions.
 	Store   store.Store
 	Actions actioncache.ActionCache
-	// Env is the environment of the commands the engine runs, as a list of
-	// "KEY=value" strings. A nil Env means an empty environment: nothing is
-	// inherited from the process.
-	Env []string
+	// Env is the environment that the env lists of the targets take their
+	// values from. A nil Env means an empty one: nothing is inherited from the
+	// process.
+	Env map[string]string
 	// Stdout and Stderr receive the engine's output and the output of the
 	// commands it runs.
 	Stdout, Stderr io.Writer

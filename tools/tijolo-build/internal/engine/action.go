@@ -16,20 +16,15 @@ func actionKeyOf(inputs key.Key, t Target, spec *execSpec, env []string) actionc
 }
 
 // commandEnv is the environment of a command: the entries of its env list, each
-// NAME with the value it has in host (a list of "KEY=value", the last one
-// counts) or left out when host has none, and each NAME=value as it is.
-func commandEnv(list, host []string) []string {
+// NAME with the value it has in host (or left out when host has none), and each
+// NAME=value as it is.
+func commandEnv(list []string, host map[string]string) []string {
 	env := []string{}
 	for _, e := range list {
 		if strings.Contains(e, "=") {
 			env = append(env, e)
-			continue
-		}
-		for i := len(host) - 1; i >= 0; i-- {
-			if name, _, _ := strings.Cut(host[i], "="); name == e {
-				env = append(env, host[i])
-				break
-			}
+		} else if v, ok := host[e]; ok {
+			env = append(env, e+"="+v)
 		}
 	}
 	return env

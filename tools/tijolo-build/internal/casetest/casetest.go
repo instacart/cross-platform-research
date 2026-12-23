@@ -280,8 +280,8 @@ func checkText(t T, stream string, want *Text, got string) {
 // on every machine. HOME is a directory of its own, outside the run
 // directory, so what a command writes there is not taken for the output of
 // the build.
-func controlledEnv(homeDir string) []string {
-	return []string{"PATH=/usr/local/bin:/usr/bin:/bin", "HOME=" + homeDir, "LC_ALL=C", "TZ=UTC"}
+func controlledEnv(homeDir string) map[string]string {
+	return map[string]string{"PATH": "/usr/local/bin:/usr/bin:/bin", "HOME": homeDir, "LC_ALL": "C", "TZ": "UTC"}
 }
 
 // isDir reports whether path is a directory.

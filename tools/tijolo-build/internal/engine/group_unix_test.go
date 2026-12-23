@@ -37,7 +37,7 @@ func TestKillGroupOnCancel(t *testing.T) {
 		defer cancel()
 		errs := make(chan error, 1)
 		go func() {
-			errs <- inRunDir(ctx, Options{Dir: dir(), TempDir: tempDir(), Env: []string{"PATH=/usr/bin:/bin"}, Stdout: &stdout, Stderr: &stderr, Kill: kill},
+			errs <- inRunDir(ctx, Options{Dir: dir(), TempDir: tempDir(), Env: map[string]string{"PATH": "/usr/bin:/bin"}, Stdout: &stdout, Stderr: &stderr, Kill: kill},
 				Target{Name: "t", Kind: "exec", Spec: &execSpec{Command: strings.ReplaceAll(command, "PIDFILE", pidFile())}})
 		}()
 		require.Eventually(t, func() bool {

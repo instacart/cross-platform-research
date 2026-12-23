@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"syscall"
 
 	"github.com/instacart/go-merrors/merrors"
@@ -35,8 +36,21 @@ func main() {
 		exit(1)
 		return
 	}
-	res := run(ctx, engine.Options{Dir: ".", Args: os.Args[1:], TempDir: os.TempDir(), CacheDir: dir, Env: os.Environ(), Stdout: os.Stdout, Stderr: os.Stderr, Kill: kill})
+	res := run(ctx, engine.Options{Dir: ".", Args: os.Args[1:], TempDir: os.TempDir(), CacheDir: dir, Env: environ(os.Environ()), Stdout: os.Stdout, Stderr: os.Stderr, Kill: kill})
 	exit(res.ExitCode)
+}
+
+// environ is the environment of the process as a map. A name that is given more
+// than once has its last value, as for a command that is started with it.
+func environ(list []string) map[string]string {
+	env := make(map[string]string, len(list))
+	for _, kv := range list {
+		name, value, _ := strings.Cut(kv, "=")
+		if name != "" { // Windows has entries such as "=C:=C:\\" for the current directories
+			env[name] = value
+		}
+	}
+	return env
 }
 
 // cacheDir is the directory of the cache of the user: tijolo-build in the user's

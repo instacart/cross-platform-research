@@ -39,11 +39,20 @@ func TestTj(t *testing.T) {
 		require.NotNil(t, gotOptions)
 		assert.Equal(t, ".", gotOptions.Dir)
 		assert.Equal(t, os.Args[1:], gotOptions.Args)
-		assert.Equal(t, os.Environ(), gotOptions.Env)
+		assert.Equal(t, environ(os.Environ()), gotOptions.Env)
 		assert.Equal(t, os.TempDir(), gotOptions.TempDir)
 		assert.Same(t, os.Stdout, gotOptions.Stdout)
 		assert.Same(t, os.Stderr, gotOptions.Stderr)
 		assert.Equal(t, []int{0}, exitCodes)
+	})
+
+	t.Run("environ turns the list of the process into a map, the last value of a name winning", func(t *testing.T) {
+		RunSetup(t)
+
+		got := environ([]string{"A=1", "B=x=y", "A=last", "C=", "=ignored", "D"})
+
+		assert.Equal(t, map[string]string{"A": "last", "B": "x=y", "C": "", "D": ""}, got)
+		assert.Empty(t, environ(nil))
 	})
 
 	t.Run("the cache is in the cache directory of the user", func(t *testing.T) {

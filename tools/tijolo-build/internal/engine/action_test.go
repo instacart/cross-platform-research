@@ -28,17 +28,17 @@ func TestAction(t *testing.T) {
 	})
 
 	t.Run("commandEnv takes NAME from the host, sets NAME=value, and is never nil", func(t *testing.T) {
-		host := []string{"A=1", "B=2", "A=last", "E="}
+		host := map[string]string{"A": "1", "B": "2", "E": ""}
 
 		for name, tc := range map[string]struct {
 			list []string
 			want []string
 		}{
-			"a name takes the last value of the host":   {[]string{"A"}, []string{"A=last"}},
+			"a name takes the value of the host":        {[]string{"A"}, []string{"A=1"}},
 			"a name the host does not have is left out": {[]string{"MISSING"}, []string{}},
 			"a name with an empty value is kept":        {[]string{"E"}, []string{"E="}},
 			"a value is passed as it is":                {[]string{"C=x=y", "D="}, []string{"C=x=y", "D="}},
-			"the order of the list is kept":             {[]string{"B", "A", "F=3"}, []string{"B=2", "A=last", "F=3"}},
+			"the order of the list is kept":             {[]string{"B", "A", "F=3"}, []string{"B=2", "A=1", "F=3"}},
 			"an empty list is an empty environment":     {nil, []string{}},
 		} {
 			got := commandEnv(tc.list, host)

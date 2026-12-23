@@ -72,11 +72,12 @@ func TestExec(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	// env is the environment of tj, and listed is the env list of the targets
 	// that the cache tests run: EXTRA is the variable they change.
-	var env, listed []string
+	var listed []string
+	var env map[string]string
 	AddSetup(t, func(t *testing.T) {
 		stdout.Reset()
 		stderr.Reset()
-		env = []string{"PATH=/usr/bin:/bin"}
+		env = map[string]string{"PATH": "/usr/bin:/bin"}
 		listed = []string{"EXTRA"}
 	})
 	runSpec := func(spec *execSpec) error {
@@ -139,7 +140,7 @@ func TestExec(t *testing.T) {
 		runWith("cp a b")
 		assert.Len(t, actions.Actions(), 3, "another input")
 
-		env = append(env, "EXTRA=1")
+		env["EXTRA"] = "1"
 		runWith("cp a b")
 		assert.Len(t, actions.Actions(), 4, "another environment")
 	})
@@ -237,7 +238,7 @@ func TestExec(t *testing.T) {
 		assert.Equal(t, 2, runCount(t), "another input")
 		assert.Equal(t, "changed", output(t, "b"))
 
-		env = append(env, "EXTRA=1")
+		env["EXTRA"] = "1"
 		cached(t, s, actions, "cp a b", []string{"b"})
 		assert.Equal(t, 3, runCount(t), "another environment")
 	})
@@ -607,7 +608,7 @@ func TestExec(t *testing.T) {
 
 	t.Run("the command sees what its env lists and nothing else", func(t *testing.T) {
 		RunSetup(t)
-		env = []string{"PATH=/usr/bin:/bin", "FOO=bar", "OTHER=x", "FOO=last"}
+		env = map[string]string{"PATH": "/usr/bin:/bin", "FOO": "last", "OTHER": "x"}
 		t.Setenv("FROM_THE_PROCESS", "leaked")
 
 		require.NoError(t, runSpec(&execSpec{
@@ -634,7 +635,7 @@ func TestExec(t *testing.T) {
 		s, actions := fakes(t)
 		cached(t, s, actions, "cp a b", []string{"b"})
 
-		env = append(env, "NOT_LISTED=1")
+		env["NOT_LISTED"] = "1"
 		cached(t, s, actions, "cp a b", []string{"b"})
 
 		assert.Equal(t, 1, runCount(t))

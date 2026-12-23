@@ -228,20 +228,15 @@ func TestCasetest(t *testing.T) {
 			RunSetup(t)
 			writeCase(t, caseDir(), input, output)
 			var gotDir string
-			var gotEnv []string
+			var gotEnv map[string]string
 			RunCase(rec(), caseDir(), func(ctx context.Context, o engine.Options) engine.Result {
 				gotDir, gotEnv = o.Dir, o.Env
 				return engineCopyAToB(ctx, o)
 			})
 			assert.Empty(t, rec().errors)
-			assert.Contains(t, gotEnv, "LC_ALL=C")
-			assert.Contains(t, gotEnv, "TZ=UTC")
-			var home string
-			for _, kv := range gotEnv {
-				if v, ok := strings.CutPrefix(kv, "HOME="); ok {
-					home = v
-				}
-			}
+			assert.Equal(t, "C", gotEnv["LC_ALL"])
+			assert.Equal(t, "UTC", gotEnv["TZ"])
+			home := gotEnv["HOME"]
 			require.NotEmpty(t, home)
 			assert.NotEqual(t, gotDir, home)
 			assert.NotContains(t, home+"/", gotDir+"/")

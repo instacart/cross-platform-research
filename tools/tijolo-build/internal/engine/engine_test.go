@@ -30,11 +30,12 @@ func TestRun(t *testing.T) {
 	dir := Let(t, func(t *testing.T) string { return t.TempDir() })
 	tempDir := Let(t, func(t *testing.T) string { return t.TempDir() })
 	var stdout, stderr bytes.Buffer
-	var env, args []string
+	var args []string
+	var env map[string]string
 	AddSetup(t, func(t *testing.T) {
 		stdout.Reset()
 		stderr.Reset()
-		env = []string{"PATH=/usr/bin:/bin"}
+		env = map[string]string{"PATH": "/usr/bin:/bin"}
 		args = nil
 	})
 	// userRuns is where the runs are made: <temp>/tj-<uid>/runs.
