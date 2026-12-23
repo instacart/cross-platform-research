@@ -240,45 +240,73 @@ func checkExec(t Target) error {
 		}
 		names[name] = true
 	}
-	for field, paths := range map[string][]string{"inputs": spec.Inputs, "outputs": spec.Outputs} {
-		seen := map[string]bool{}
-		for _, p := range paths {
-			if strings.HasPrefix(p, ":") && field == "outputs" {
-				return merrors.Errorf("%s: target %s: output %q starts with a colon, which means a target in inputs; outputs are paths", configFile, t.Name, p)
+	if err := checkPathList(t, inputsRules, spec.Inputs); err != nil {
+		return err
+	}
+	if err := checkPathList(t, outputsRules, spec.Outputs); err != nil {
+		return err
+	}
+	return nil
+}
+
+// pathListRules says how a list of paths of a target is checked and how it is
+// named in a message.
+type pathListRules struct {
+	// field is the name of the list in the file, one is an entry of it and many
+	// is the entries, as a message says them.
+	field, one, many string
+	// labels is whether an entry may be a label (:name) of a target.
+	labels bool
+	// underOutDir is whether an entry may be under tj-out.
+	underOutDir bool
+}
+
+var (
+	// The inputs are paths of the project, or labels of targets.
+	inputsRules = pathListRules{field: "inputs", one: "input", many: "inputs", labels: true}
+	// The outputs are paths of the worktree of the target.
+	outputsRules = pathListRules{field: "outputs", one: "output", many: "outputs", underOutDir: true}
+)
+
+// checkPathList checks a list of paths of a target against the rules.
+func checkPathList(t Target, rules pathListRules, paths []string) error {
+	seen := map[string]bool{}
+	for _, p := range paths {
+		if strings.HasPrefix(p, ":") && !rules.labels {
+			return merrors.Errorf("%s: target %s: %s %q starts with a colon, which means a target in inputs; %s are paths", configFile, t.Name, rules.one, p, rules.many)
+		}
+		if strings.HasPrefix(p, ":") {
+			// A label in a build file is read strictly: one spelling.
+			l, err := label.Parse(p)
+			if err != nil {
+				// The label package names the label; this says where it was found.
+				return merrors.Wrap(err, merrors.WithMessagef("in the inputs of target %s (%s)", t.Name, configFile))
 			}
-			if strings.HasPrefix(p, ":") && field == "inputs" {
-				// A label in a build file is read strictly: one spelling.
-				l, err := label.Parse(p)
-				if err != nil {
-					// The label package names the label; this says where it was found.
-					return merrors.Wrap(err, merrors.WithMessagef("in the inputs of target %s (%s)", t.Name, configFile))
-				}
-				if _, unsupported := targetName(l); unsupported != "" {
-					return merrors.Wrap(merrors.Errorf("%q %s", p, unsupported), merrors.WithMessagef("in the inputs of target %s (%s)", t.Name, configFile))
-				}
-				if seen[p] {
-					return merrors.Errorf("%s: target %s: inputs lists %q twice", configFile, t.Name, p)
-				}
-				seen[p] = true
-				continue
-			}
-			if p == "." || !fs.ValidPath(p) || strings.Contains(p, `\`) {
-				return merrors.Errorf("%s: target %s: %s entry %q must be a relative path inside the project, written with forward slashes and without . or ..", configFile, t.Name, field, p)
-			}
-			if field == "inputs" && (p == outDir || strings.HasPrefix(p, outDir+"/")) {
-				return merrors.Errorf("%s: target %s: input %q is under %s, where the outputs of the targets are copied; use :target to take the outputs of a target", configFile, t.Name, p, outDir)
+			if _, unsupported := targetName(l); unsupported != "" {
+				return merrors.Wrap(merrors.Errorf("%q %s", p, unsupported), merrors.WithMessagef("in the inputs of target %s (%s)", t.Name, configFile))
 			}
 			if seen[p] {
-				return merrors.Errorf("%s: target %s: %s lists %q twice", configFile, t.Name, field, p)
+				return merrors.Errorf("%s: target %s: inputs lists %q twice", configFile, t.Name, p)
 			}
 			seen[p] = true
+			continue
 		}
-		// A path inside another one that is listed would be given twice.
-		for _, p := range paths {
-			for _, q := range paths {
-				if strings.HasPrefix(p, q+"/") {
-					return merrors.Errorf("%s: target %s: %s entry %q is inside %q, which is also listed", configFile, t.Name, field, p, q)
-				}
+		if p == "." || !fs.ValidPath(p) || strings.Contains(p, `\`) {
+			return merrors.Errorf("%s: target %s: %s entry %q must be a relative path inside the project, written with forward slashes and without . or ..", configFile, t.Name, rules.field, p)
+		}
+		if !rules.underOutDir && (p == outDir || strings.HasPrefix(p, outDir+"/")) {
+			return merrors.Errorf("%s: target %s: %s %q is under %s, where the outputs of the targets are copied; use :target to take the outputs of a target", configFile, t.Name, rules.one, p, outDir)
+		}
+		if seen[p] {
+			return merrors.Errorf("%s: target %s: %s lists %q twice", configFile, t.Name, rules.field, p)
+		}
+		seen[p] = true
+	}
+	// A path inside another one that is listed would be given twice.
+	for _, p := range paths {
+		for _, q := range paths {
+			if strings.HasPrefix(p, q+"/") {
+				return merrors.Errorf("%s: target %s: %s entry %q is inside %q, which is also listed", configFile, t.Name, rules.field, p, q)
 			}
 		}
 	}

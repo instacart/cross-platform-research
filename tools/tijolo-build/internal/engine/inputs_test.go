@@ -134,6 +134,22 @@ func TestAddInputs(t *testing.T) {
 		assert.ErrorContains(t, err, "input missing does not exist in the project")
 	})
 
+	t.Run("collect leaves out a file and a directory that skip names, with what is in the directory", func(t *testing.T) {
+		RunSetup(t)
+		put(t, project(), "src/keep.txt", "K", 0o644)
+		put(t, project(), "src/drop.txt", "D", 0o644)
+		put(t, project(), "src/dir/inner.txt", "I", 0o644)
+		put(t, project(), "other/file.txt", "O", 0o644)
+		skip := func(path string) bool { return path == "src/drop.txt" || path == "src/dir" }
+
+		m, _, err := collect(files(), project(), []string{"src", "other"}, made(), skip)
+
+		require.NoError(t, err)
+		assert.Len(t, m.Entries, 2)
+		assert.Contains(t, m.Entries, "src/keep.txt")
+		assert.Contains(t, m.Entries, "other/file.txt")
+	})
+
 	t.Run("the outputs of a target that did not run before are an error", func(t *testing.T) {
 		RunSetup(t)
 
