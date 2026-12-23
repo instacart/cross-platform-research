@@ -113,6 +113,19 @@ func TestRun(t *testing.T) {
 		assert.Equal(t, "6\n", read(t, "tj-out/count/count.txt"))
 	})
 
+	t.Run("a target gets the outputs of the targets it uses from the run, not from tj-out", func(t *testing.T) {
+		RunSetup(t)
+		write(t, "tijolo-build.yml", `targets:
+  - {name: gen, kind: exec, command: "echo made > x", outputs: [x]}
+  - {name: tamper, kind: exec, inputs: [":gen"], command: "echo tampered > `+dir()+`/tj-out/gen/x; touch done", outputs: [done]}
+  - {name: user, kind: exec, inputs: [":gen"], command: "cat x > y", outputs: [y]}
+`)
+
+		require.Equal(t, 0, run().ExitCode, "stderr: %q", stderr.String())
+		assert.Equal(t, "tampered\n", read(t, "tj-out/gen/x"), "the command did change the copy in tj-out")
+		assert.Equal(t, "made\n", read(t, "tj-out/user/y"), "and the target that uses gen did not see it")
+	})
+
 	t.Run("a failing target stops the run, so the targets that use it do not run", func(t *testing.T) {
 		RunSetup(t)
 		write(t, "tijolo-build.yml", `targets:

@@ -106,18 +106,17 @@ func Run(ctx context.Context, o Options) Result {
 		// Standard output is for the key alone, so that it can be read by a program.
 		runOptions.Stdout = o.Stderr
 	}
-	made := map[string]manifest.Manifest{} // the outputs of each target that ran
 	for _, target := range targets {
 		outs, err := runTarget(ctx, runOptions, rd, target)
 		if err != nil {
 			res = fail(o, err)
 			break
 		}
-		made[target.Name] = outs
+		rd.made[target.Name] = outs
 	}
 	res.Ran, res.Restored = int(rd.ran.Load()), int(rd.restored.Load())
 	if cmd.name == "resolve" && res.ExitCode == 0 {
-		if err := printResolved(o.Stdout, cmd.targets[0], cmd.file, made[cmd.targets[0]]); err != nil {
+		if err := printResolved(o.Stdout, cmd.targets[0], cmd.file, rd.made[cmd.targets[0]]); err != nil {
 			res = fail(o, err)
 		}
 	}

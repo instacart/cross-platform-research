@@ -84,6 +84,10 @@ type runDir struct {
 	// ran and restored count the targets that ran their command and those
 	// that were answered by the cache.
 	ran, restored atomic.Int32
+	// made holds the outputs of each target of this run that ran or was answered
+	// by the cache, by name: the targets that use them take their inputs from it.
+	// The targets run one after the other, so it needs no lock.
+	made map[string]manifest.Manifest
 }
 
 // ensureUserDir makes (when it is not there) and checks <temp>/tj-<uid>, the
@@ -159,7 +163,7 @@ func newRunDir(tempDir string, keep bool) (*runDir, error) {
 		return nil, merrors.Wrap(err)
 	}
 	success = true
-	return &runDir{path: path, marker: marker, keep: keep}, nil
+	return &runDir{path: path, marker: marker, keep: keep, made: map[string]manifest.Manifest{}}, nil
 }
 
 // worktreeInfo is the content of worktree.json, next to the worktree of an

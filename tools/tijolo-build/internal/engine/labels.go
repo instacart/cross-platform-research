@@ -2,6 +2,7 @@ package engine
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/instacart/cross-platform-research/tools/tijolo-build/internal/label"
 )
@@ -18,4 +19,20 @@ func targetName(l label.Label) (name, unsupported string) {
 		return "", fmt.Sprintf("refers to a part of the outputs of a target, which is not supported yet; use :%s for all of them", l.Target())
 	}
 	return l.Target(), ""
+}
+
+// dependency returns the name of the target whose outputs an input takes (the
+// input ":name"), and false for a path of the project. A colon input that is not a
+// label that targetName accepts is not a dependency either: it is read as a path
+// of the project and fails there.
+func dependency(input string) (name string, ok bool) {
+	if !strings.HasPrefix(input, ":") {
+		return "", false
+	}
+	l, err := label.Parse(input)
+	if err != nil {
+		return "", false
+	}
+	name, unsupported := targetName(l)
+	return name, unsupported == ""
 }

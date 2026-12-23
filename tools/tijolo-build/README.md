@@ -79,7 +79,8 @@ listed in the same field (`src` and `src/x.txt` in `inputs`, `dist` and `dist/al
 `outputs`) is an error, and a copy never overwrites a file. Different targets cannot collide
 on their outputs: each has its own worktree and its own `tj-out/<target>/`. Symlinks are not
 supported yet, and the outputs of a target are used through `:name`, not through a path
-(`inputs` cannot be under `tj-out`).
+(`inputs` cannot be under `tj-out`). A `:name` brings the files the target made in this run,
+not whatever `tj-out/<name>` holds at that moment.
 
 The outputs are put together in `tj-out/.tmp/<target>.d` and then renamed to `tj-out/<target>`, with
 a lock on `tj-out/.tmp/<target>` held meanwhile, so that two `tj` processes that build the same

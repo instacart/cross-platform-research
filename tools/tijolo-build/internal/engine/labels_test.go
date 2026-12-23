@@ -37,4 +37,29 @@ func TestLabels(t *testing.T) {
 			})
 		}
 	})
+
+	t.Run("dependency", func(t *testing.T) {
+		for _, tc := range []struct {
+			in   string
+			name string
+			ok   bool
+		}{
+			{":a", "a", true},
+			{":a-1_b", "a-1_b", true},
+			{"src/a.txt", "", false},
+			{"a:b", "", false},
+			{"./d:a", "", false},
+			{":a:/x", "", false},
+			{":a:files", "", false},
+			{":", "", false},
+			{": a", "", false},
+		} {
+			t.Run(tc.in, func(t *testing.T) {
+				name, ok := dependency(tc.in)
+
+				assert.Equal(t, tc.name, name)
+				assert.Equal(t, tc.ok, ok)
+			})
+		}
+	})
 }

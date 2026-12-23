@@ -50,7 +50,7 @@ func runExec(ctx context.Context, o Options, rd *runDir, t Target) (manifest.Man
 	// The files the command will see are put in the store first, and the worktree
 	// is made from them: what the command sees is what the key of the action says,
 	// whatever happens to the project meanwhile.
-	_, inputs, err := addInputs(rd.cache.store, o.Dir, spec.Inputs)
+	_, inputs, err := addInputs(rd.cache.store, o.Dir, spec.Inputs, rd.made)
 	if err != nil {
 		return manifest.Manifest{}, merrors.Wrap(err, merrors.WithMessagef("target %s: cannot collect its inputs", t.Name))
 	}

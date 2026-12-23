@@ -1,6 +1,6 @@
 exit_code: 1
 stderr:
-  contains: ["target both: cannot collect its inputs", "x.txt is given twice"]
+  contains: ["target both: cannot collect its inputs", "x.txt is given twice: by input"]
 outputs_matching:
   - tj-out/one/x.txt
   - tj-out/two/x.txt

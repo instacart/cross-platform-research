@@ -206,7 +206,7 @@ func checkTarget(t Target) error {
 func (s *execSpec) uses() []string {
 	var uses []string
 	for _, in := range s.Inputs {
-		if name, ok := strings.CutPrefix(in, ":"); ok {
+		if name, ok := dependency(in); ok {
 			uses = append(uses, name)
 		}
 	}
