@@ -44,7 +44,7 @@ func inRunDirKey(ctx context.Context, o Options, t Target) (manifest.Manifest, e
 	if rd.cache, err = cacheOf(o, useActions, time.Now()); err != nil {
 		return manifest.Manifest{}, err
 	}
-	return runExec(ctx, o, rd, t)
+	return runTarget(ctx, o, rd, t)
 }
 
 // unwritableActions is an action cache that cannot record anything.

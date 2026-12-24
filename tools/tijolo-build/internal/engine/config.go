@@ -128,7 +128,8 @@ type kind struct {
 
 // kinds are the built-in kinds of target, by name.
 var kinds = map[string]kind{
-	"exec": {newSpec: func() Spec { return &execSpec{} }, check: checkExec, run: runExec},
+	"exec":    {newSpec: func() Spec { return &execSpec{} }, check: checkExec, run: runExec},
+	"fileset": {newSpec: func() Spec { return &filesetSpec{} }, check: checkFileset, run: runFileset},
 }
 
 // kindNames lists the known kinds, sorted, for messages.
@@ -295,7 +296,11 @@ func checkPathList(t Target, rules pathListRules, paths []string) error {
 			return merrors.Errorf("%s: target %s: %s entry %q must be a relative path inside the project, written with forward slashes and without . or ..", configFile, t.Name, rules.field, p)
 		}
 		if !rules.underOutDir && (p == outDir || strings.HasPrefix(p, outDir+"/")) {
-			return merrors.Errorf("%s: target %s: %s %q is under %s, where the outputs of the targets are copied; use :target to take the outputs of a target", configFile, t.Name, rules.one, p, outDir)
+			hint := ""
+			if rules.labels {
+				hint = "; use :target to take the outputs of a target"
+			}
+			return merrors.Errorf("%s: target %s: %s %q is under %s, where the outputs of the targets are copied%s", configFile, t.Name, rules.one, p, outDir, hint)
 		}
 		if seen[p] {
 			return merrors.Errorf("%s: target %s: %s lists %q twice", configFile, t.Name, rules.field, p)

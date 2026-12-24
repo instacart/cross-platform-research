@@ -99,6 +99,20 @@ func TestConfig(t *testing.T) {
 		assert.Equal(t, []string{"out/bin"}, spec.Outputs)
 	})
 
+	t.Run("reads a fileset, and a target that uses it comes after it", func(t *testing.T) {
+		RunSetup(t)
+		write(t, "targets:\n  - {name: vet, kind: exec, command: x, inputs: [':src']}\n  - {name: src, kind: fileset, include: [cmd, go.mod]}\n")
+
+		cfg, err := loadConfig(dir())
+
+		require.NoError(t, err)
+		require.Len(t, cfg.Targets, 2)
+		assert.Equal(t, "src", cfg.Targets[0].Name)
+		spec := cfg.Targets[0].Spec.(*filesetSpec)
+		assert.Equal(t, []string{"cmd", "go.mod"}, spec.Include)
+		assert.Equal(t, []string{"cmd", "go.mod"}, spec.outputs(), "what a fileset produces is the paths it names")
+	})
+
 	t.Run("anchors, aliases and merge keys can repeat settings across targets", func(t *testing.T) {
 		RunSetup(t)
 		write(t, `targets:
@@ -165,14 +179,18 @@ func TestConfig(t *testing.T) {
 			"name with non-ascii":               {"targets:\n  - {name: caf\u00e9, kind: exec, command: x}\n", "is not a valid target name"},
 			"name starting with a -":            {"targets:\n  - {name: '-x', kind: exec, command: x}\n", `"-x" is not a valid target name`},
 			"duplicate name":                    {"targets:\n  - {name: a, kind: exec, command: x}\n  - {name: a, kind: exec, command: y}\n", "target a is defined twice"},
-			"no kind":                           {"targets:\n  - {name: a, command: x}\n", "target a has no kind (known kinds: exec)"},
-			"unknown kind":                      {"targets:\n  - {name: a, kind: bogus}\n", `target a has unknown kind "bogus" (known kinds: exec)`},
+			"no kind":                           {"targets:\n  - {name: a, command: x}\n", "target a has no kind (known kinds: exec, fileset)"},
+			"unknown kind":                      {"targets:\n  - {name: a, kind: bogus}\n", `target a has unknown kind "bogus" (known kinds: exec, fileset)`},
 			"input escaping the project":        {"targets:\n  - {name: a, kind: exec, command: x, inputs: ['../x']}\n", `inputs entry "../x" must be a relative path inside the project`},
 			"absolute input":                    {"targets:\n  - {name: a, kind: exec, command: x, inputs: [/etc/passwd]}\n", `inputs entry "/etc/passwd" must be a relative path`},
 			"the project directory itself":      {"targets:\n  - {name: a, kind: exec, command: x, inputs: ['.']}\n", `inputs entry "." must be a relative path`},
 			"a backslash in an output":          {"targets:\n  - {name: a, kind: exec, command: x, outputs: ['a\\b']}\n", `outputs entry "a\\b" must be a relative path`},
 			"a part of the outputs of a target": {"targets:\n  - {name: a, kind: exec, command: x, inputs: [':b:files']}\n", `refers to a part of the outputs of a target, which is not supported yet; use :b for all of them`},
 			"a reference with an empty target before a colon": {"targets:\n  - {name: a, kind: exec, command: x, inputs: ['::x']}\n", `segment 1 is empty`},
+			"a fileset without include":                       {"targets:\n  - {name: a, kind: fileset}\n", "target a is of kind fileset and needs include"},
+			"a fileset include that is a label":               {"targets:\n  - {name: a, kind: fileset, include: [':b']}\n", `include entry ":b" starts with a colon, which means a target in inputs; include entries are paths`},
+			"a fileset include under tj-out":                  {"targets:\n  - {name: a, kind: fileset, include: [tj-out/b]}\n", `include entry "tj-out/b" is under tj-out, where the outputs of the targets are copied`},
+			"a fileset include listed twice":                  {"targets:\n  - {name: a, kind: fileset, include: [x, x]}\n", `include lists "x" twice`},
 			"an output that starts with a colon":              {"targets:\n  - {name: a, kind: exec, command: x, outputs: [':upper']}\n", `output ":upper" starts with a colon, which means a target in inputs`},
 			"a reference without a name":                      {"targets:\n  - {name: a, kind: exec, command: x, inputs: [':']}\n", `segment 1 is empty`},
 			"a reference with a bad name":                     {"targets:\n  - {name: a, kind: exec, command: x, inputs: [':bad name']}\n", `"bad name" is not a valid name`},
