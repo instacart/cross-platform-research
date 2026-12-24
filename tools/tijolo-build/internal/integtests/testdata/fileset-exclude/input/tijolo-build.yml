@@ -1,0 +1,10 @@
+targets:
+  - name: sources
+    kind: fileset
+    include: [src]
+    exclude: [src/tests, "**/draft*"]
+  - name: lines
+    kind: exec
+    inputs: [":sources"]
+    command: ls src | tr '\n' ' ' > lines.txt
+    outputs: [lines.txt]

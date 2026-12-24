@@ -126,6 +126,7 @@ targets:
   - name: sources
     kind: fileset
     include: [cmd, "internal/**/*.go", go.mod]
+    exclude: ["**/*_test.go", internal/store]
   - name: vet
     kind: exec
     inputs: [":sources"]
@@ -140,11 +141,17 @@ under `tj-out` or in a directory named `.git`. A file that two patterns match is
 matches no file is an error, as a path that does not exist is. A path of a directory and a pattern
 that matches a file inside it name that file twice, which is an error (as it is for two inputs).
 
+`exclude` takes paths and patterns, written the same way and checked the same way (relative paths
+of the project, no labels, none listed twice), except that an entry may be inside another one. It
+leaves out the files its entries match. An entry that matches a directory leaves out everything in
+it. It takes away from what `include` names, so an `exclude` that takes all of it leaves an empty
+set, and it is not an error.
+
 The file is checked strictly, and a mistake is reported where it is: syntax errors and unknown fields with their line, the other checks with the name of the target (or its position in the list):
 
 - unknown fields (at the top level and in a target), a missing or unknown `kind` (the
   message lists the known kinds), an `exec` target without a `command`, a `fileset` target
-  without `include` and an `include` entry that is not a valid pattern are errors;
+  without `include` and an `include` or `exclude` entry that is not a valid pattern are errors;
 - a target needs a `name` made of letters, digits, `-` and `_` (not starting with `-`), which cannot be used twice;
 - the file holds a single YAML document.
 

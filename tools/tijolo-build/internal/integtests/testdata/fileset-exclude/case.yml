@@ -1,0 +1,4 @@
+# a fileset leaves out what exclude names: the files of a directory, and the
+# files that a pattern matches
+outputs_matching:
+  - tj-out/lines/lines.txt

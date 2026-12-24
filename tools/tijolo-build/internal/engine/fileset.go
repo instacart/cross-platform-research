@@ -23,6 +23,10 @@ type filesetSpec struct {
 	// project directory, as in the inputs of an exec target, and patterns of
 	// files (see isPattern).
 	Include []string `yaml:"include"`
+	// Exclude are paths and patterns of the files to leave out of what Include
+	// names. A path or pattern that matches a directory leaves out everything in
+	// it.
+	Exclude []string `yaml:"exclude"`
 }
 
 // patternChars are the characters that make an include entry a pattern: *, ?,
@@ -36,6 +40,11 @@ func isPattern(entry string) bool { return strings.ContainsAny(entry, patternCha
 
 // includeRules are the rules for the include list: paths of the project.
 var includeRules = pathListRules{field: "include", one: "include entry", many: "include entries"}
+
+// excludeRules are the rules for the exclude list: paths and patterns of the
+// project. An entry that is inside another one, or under tj-out, takes nothing
+// that was not taken already, so neither is an error.
+var excludeRules = pathListRules{field: "exclude", one: "exclude entry", many: "exclude entries", underOutDir: true, nested: true}
 
 // outputs lists the paths the target names, which is what lets other targets use
 // it.
@@ -55,14 +64,45 @@ func checkFileset(t Target) error {
 			return merrors.Errorf("%s: target %s: include entry %q is not a valid pattern", configFile, t.Name, entry)
 		}
 	}
+	if err := checkPathList(t, excludeRules, spec.Exclude); err != nil {
+		return err
+	}
+	for _, entry := range spec.Exclude {
+		if !doublestar.ValidatePattern(entry) {
+			return merrors.Errorf("%s: target %s: exclude entry %q is not a valid pattern", configFile, t.Name, entry)
+		}
+	}
 	return nil
+}
+
+// excluder is the skip function for the files that exclude leaves out: it says
+// yes to a path that an entry matches, or that is inside a directory that an
+// entry matches. It is nil when nothing is excluded.
+func excluder(exclude []string) func(path string) bool {
+	if len(exclude) == 0 {
+		return nil
+	}
+	return func(path string) bool {
+		for end := 0; end <= len(path); end++ {
+			if end < len(path) && path[end] != '/' {
+				continue
+			}
+			for _, entry := range exclude {
+				// The entries were checked when the file was read.
+				if ok, _ := doublestar.Match(entry, path[:end]); ok {
+					return true
+				}
+			}
+		}
+		return false
+	}
 }
 
 // expandInclude turns the include entries into paths. A path stays as it is,
 // and a pattern becomes the files of the project it matches, each once even
 // when two patterns match it. The files under tj-out, and the files in a
-// directory named .git at any depth, are never matched. A pattern that matches no file is an error, as a path that does not
-// exist is.
+// directory named .git at any depth, are never matched. A pattern that matches
+// no file is an error, as a path that does not exist is.
 func expandInclude(projectDir string, include []string) ([]string, error) {
 	var paths []string
 	given := map[string]bool{}
@@ -109,7 +149,7 @@ func runFileset(_ context.Context, o Options, rd *runDir, t Target) (manifest.Ma
 	if err != nil {
 		return manifest.Manifest{}, merrors.Wrap(err, merrors.WithMessagef("target %s: cannot collect its files", t.Name))
 	}
-	m, _, err := addInputs(rd.cache.store, o.Dir, paths, rd.made)
+	m, _, err := collect(rd.cache.store, o.Dir, paths, rd.made, excluder(spec.Exclude))
 	if err != nil {
 		return manifest.Manifest{}, merrors.Wrap(err, merrors.WithMessagef("target %s: cannot collect its files", t.Name))
 	}

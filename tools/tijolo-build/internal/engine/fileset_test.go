@@ -110,6 +110,42 @@ func TestFileset(t *testing.T) {
 		assert.ErrorContains(t, err, `include entry "a[b"`)
 	})
 
+	t.Run("exclude leaves out the files its patterns match", func(t *testing.T) {
+		RunSetup(t)
+		put(t, "cmd/tj/main.go")
+		put(t, "cmd/tj/main_test.go")
+		put(t, "internal/store/store.go")
+		put(t, "internal/store/store_test.go")
+
+		paths, err := run(t, &filesetSpec{Include: []string{"cmd", "internal"}, Exclude: []string{"**/*_test.go"}})
+
+		require.NoError(t, err)
+		assert.ElementsMatch(t, []string{"cmd/tj/main.go", "internal/store/store.go"}, paths)
+	})
+
+	t.Run("exclude of a directory leaves out all that is in it, for the files of a pattern", func(t *testing.T) {
+		RunSetup(t)
+		put(t, "cmd/tj/main.go")
+		put(t, "internal/store/store.go")
+		put(t, "internal/store/deep/more.go")
+		put(t, "internal/engine/engine.go")
+
+		paths, err := run(t, &filesetSpec{Include: []string{"**/*.go"}, Exclude: []string{"internal/store"}})
+
+		require.NoError(t, err)
+		assert.ElementsMatch(t, []string{"cmd/tj/main.go", "internal/engine/engine.go"}, paths)
+	})
+
+	t.Run("exclude of everything that include names leaves an empty set", func(t *testing.T) {
+		RunSetup(t)
+		put(t, "a/x.go")
+
+		paths, err := run(t, &filesetSpec{Include: []string{"a"}, Exclude: []string{"a/x.go"}})
+
+		require.NoError(t, err)
+		assert.Empty(t, paths)
+	})
+
 	t.Run("a path in include that is not in the project is an error", func(t *testing.T) {
 		RunSetup(t)
 

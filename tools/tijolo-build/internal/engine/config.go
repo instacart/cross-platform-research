@@ -260,6 +260,8 @@ type pathListRules struct {
 	labels bool
 	// underOutDir is whether an entry may be under tj-out.
 	underOutDir bool
+	// nested is whether an entry may be inside another entry of the list.
+	nested bool
 }
 
 var (
@@ -309,6 +311,9 @@ func checkPathList(t Target, rules pathListRules, paths []string) error {
 	}
 	// A path inside another one that is listed would be given twice.
 	for _, p := range paths {
+		if rules.nested {
+			break
+		}
 		for _, q := range paths {
 			if strings.HasPrefix(p, q+"/") {
 				return merrors.Errorf("%s: target %s: %s entry %q is inside %q, which is also listed", configFile, t.Name, rules.field, p, q)
