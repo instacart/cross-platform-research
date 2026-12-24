@@ -117,26 +117,34 @@ targets:
 
 A `fileset` target runs nothing: it names files of the project, so that several targets can
 share one list of sources. `include` lists files and directories of the project (the paths an
-`exec` target can use as inputs). The files are read when the target runs, nothing is copied to
-`tj-out`, and the targets that list it as `:name` among their inputs get the files at their own
-relative paths:
+`exec` target can use as inputs), and patterns of files. The files are read when the target runs,
+nothing is copied to `tj-out`, and the targets that list it as `:name` among their inputs get the
+files at their own relative paths:
 
 ```yaml
 targets:
   - name: sources
     kind: fileset
-    include: [cmd, internal, go.mod]
+    include: [cmd, "internal/**/*.go", go.mod]
   - name: vet
     kind: exec
     inputs: [":sources"]
     command: go vet ./...
 ```
 
+An entry with `*`, `?`, `[` or `{` is a pattern, written as in
+[doublestar](https://github.com/bmatcuk/doublestar): `*` and `?` stay inside one name, `[abc]` is
+a set, `{a,b}` is a choice, and `**` as a whole name stands for any number of directories, so
+`internal/**/*.go` is every Go file under `internal`. A pattern gives files only, and never a file
+under `tj-out` or in a directory named `.git`. A file that two patterns match is in the set once. A pattern that
+matches no file is an error, as a path that does not exist is. A path of a directory and a pattern
+that matches a file inside it name that file twice, which is an error (as it is for two inputs).
+
 The file is checked strictly, and a mistake is reported where it is: syntax errors and unknown fields with their line, the other checks with the name of the target (or its position in the list):
 
 - unknown fields (at the top level and in a target), a missing or unknown `kind` (the
-  message lists the known kinds), an `exec` target without a `command` and a `fileset`
-  target without `include` are errors;
+  message lists the known kinds), an `exec` target without a `command`, a `fileset` target
+  without `include` and an `include` entry that is not a valid pattern are errors;
 - a target needs a `name` made of letters, digits, `-` and `_` (not starting with `-`), which cannot be used twice;
 - the file holds a single YAML document.
 

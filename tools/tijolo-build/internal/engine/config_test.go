@@ -190,6 +190,7 @@ func TestConfig(t *testing.T) {
 			"a fileset without include":                       {"targets:\n  - {name: a, kind: fileset}\n", "target a is of kind fileset and needs include"},
 			"a fileset include that is a label":               {"targets:\n  - {name: a, kind: fileset, include: [':b']}\n", `include entry ":b" starts with a colon, which means a target in inputs; include entries are paths`},
 			"a fileset include under tj-out":                  {"targets:\n  - {name: a, kind: fileset, include: [tj-out/b]}\n", `include entry "tj-out/b" is under tj-out, where the outputs of the targets are copied`},
+			"a fileset include that is not a valid pattern":   {"targets:\n  - {name: a, kind: fileset, include: ['src/[a']}\n", `include entry "src/[a" is not a valid pattern`},
 			"a fileset include listed twice":                  {"targets:\n  - {name: a, kind: fileset, include: [x, x]}\n", `include lists "x" twice`},
 			"an output that starts with a colon":              {"targets:\n  - {name: a, kind: exec, command: x, outputs: [':upper']}\n", `output ":upper" starts with a colon, which means a target in inputs`},
 			"a reference without a name":                      {"targets:\n  - {name: a, kind: exec, command: x, inputs: [':']}\n", `segment 1 is empty`},

@@ -50,6 +50,66 @@ func TestFileset(t *testing.T) {
 		assert.ElementsMatch(t, []string{"go.mod", "cmd/tj/main.go", "cmd/tj/main_test.go"}, paths)
 	})
 
+	t.Run("a pattern is the files it matches, at any depth", func(t *testing.T) {
+		RunSetup(t)
+		put(t, "go.mod")
+		put(t, "cmd/tj/main.go")
+		put(t, "internal/engine/engine.go")
+		put(t, "internal/engine/deep/more/x.go")
+		put(t, "internal/engine/notes.md")
+
+		paths, err := run(t, &filesetSpec{Include: []string{"internal/**/*.go", "cmd/*/main.go"}})
+
+		require.NoError(t, err)
+		assert.ElementsMatch(t, []string{"cmd/tj/main.go", "internal/engine/engine.go", "internal/engine/deep/more/x.go"}, paths)
+	})
+
+	t.Run("a file that two entries give is in the set once", func(t *testing.T) {
+		RunSetup(t)
+		put(t, "a/x.go")
+		put(t, "a/y.go")
+		put(t, "b/z.go")
+
+		paths, err := run(t, &filesetSpec{Include: []string{"a/*.go", "**/x.go", "a/y.go", "b"}})
+
+		require.NoError(t, err)
+		assert.ElementsMatch(t, []string{"a/x.go", "a/y.go", "b/z.go"}, paths)
+	})
+
+	t.Run("a pattern does not match the files in tj-out or in a .git directory", func(t *testing.T) {
+		RunSetup(t)
+		put(t, "main.go")
+		put(t, "tj-out/build/gen.go")
+		put(t, ".git/hooks/x.go")
+		put(t, "third_party/lib/.git/hooks/y.go")
+		put(t, "third_party/lib/lib.go")
+
+		paths, err := run(t, &filesetSpec{Include: []string{"**/*.go"}})
+
+		require.NoError(t, err)
+		assert.ElementsMatch(t, []string{"main.go", "third_party/lib/lib.go"}, paths)
+	})
+
+	t.Run("a pattern that matches no file is an error", func(t *testing.T) {
+		RunSetup(t)
+		put(t, "main.go")
+
+		_, err := run(t, &filesetSpec{Include: []string{"**/*.rs"}})
+
+		require.Error(t, err)
+		assert.ErrorContains(t, err, "target f: cannot collect its files")
+		assert.ErrorContains(t, err, `include entry "**/*.rs" matches no file of the project`)
+	})
+
+	t.Run("a pattern that is not valid is an error", func(t *testing.T) {
+		RunSetup(t)
+
+		_, err := run(t, &filesetSpec{Include: []string{"a[b"}})
+
+		require.Error(t, err)
+		assert.ErrorContains(t, err, `include entry "a[b"`)
+	})
+
 	t.Run("a path in include that is not in the project is an error", func(t *testing.T) {
 		RunSetup(t)
 

@@ -1,0 +1,4 @@
+# a fileset names its files with a pattern: the .txt files at any depth of src,
+# and not the notes
+outputs_matching:
+  - tj-out/lines/lines.txt
