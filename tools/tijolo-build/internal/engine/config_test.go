@@ -123,6 +123,17 @@ func TestConfig(t *testing.T) {
 		assert.Equal(t, []string{"cmd/a", "cmd/a/b", "tj-out/x"}, cfg.Targets[0].Spec.(*filesetSpec).Exclude)
 	})
 
+	t.Run("a path inside another path of the same list is fine", func(t *testing.T) {
+		RunSetup(t)
+		write(t, "targets:\n  - {name: a, kind: exec, command: x, inputs: [src, src/x.txt], outputs: [dist, dist/all.txt]}\n  - {name: s, kind: fileset, include: [cmd, cmd/tj]}\n")
+
+		cfg, err := loadConfig(dir())
+
+		require.NoError(t, err)
+		assert.Equal(t, []string{"src", "src/x.txt"}, cfg.Targets[0].Spec.(*execSpec).Inputs)
+		assert.Equal(t, []string{"cmd", "cmd/tj"}, cfg.Targets[1].Spec.(*filesetSpec).Include)
+	})
+
 	t.Run("anchors, aliases and merge keys can repeat settings across targets", func(t *testing.T) {
 		RunSetup(t)
 		write(t, `targets:
@@ -215,8 +226,6 @@ func TestConfig(t *testing.T) {
 			"a reference to a target that does not exist":     {"targets:\n  - {name: a, kind: exec, command: x, inputs: [':b']}\n", `input ":b" refers to a target that does not exist`},
 			"a dependency cycle":                              {"targets:\n  - {name: a, kind: exec, command: x, inputs: [':b'], outputs: [o]}\n  - {name: b, kind: exec, command: x, inputs: [':a'], outputs: [p]}\n", `dependency cycle: a -> b -> a`},
 			"an input under tj-out":                           {"targets:\n  - {name: a, kind: exec, command: x, inputs: [tj-out/copy/b]}\n", `is under tj-out, where the outputs of the targets are copied`},
-			"an input inside another input":                   {"targets:\n  - {name: a, kind: exec, command: x, inputs: [src, src/x.txt]}\n", `inputs entry "src/x.txt" is inside "src", which is also listed`},
-			"an output inside another output":                 {"targets:\n  - {name: a, kind: exec, command: x, outputs: [dist, dist/all.txt]}\n", `outputs entry "dist/all.txt" is inside "dist", which is also listed`},
 			"an env entry with no name":                       {"targets:\n  - {name: a, kind: exec, command: x, env: ['=v']}\n", `env entry "=v" must be NAME or NAME=value`},
 			"an env entry with a NUL byte":                    {"targets:\n  - {name: a, kind: exec, command: x, env: [\"A\\0\"]}\n", "has a NUL byte"},
 			"an env name listed twice":                        {"targets:\n  - {name: a, kind: exec, command: x, env: [A, 'A=1']}\n", `env lists "A" twice`},

@@ -9,8 +9,10 @@ import (
 	"errors"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -651,15 +653,17 @@ func TestWorktree(t *testing.T) {
 			assert.Empty(t, stagingLeftovers(t, project()), "the staging directory and the lock file were cleaned up")
 		})
 
-		t.Run("two outputs that give the same file are an error, as a safety net behind the config check", func(t *testing.T) {
+		t.Run("a file that two outputs reach is copied once", func(t *testing.T) {
 			RunSetup(t)
 			write(t, worktree(), "dist/all.txt", "x")
 
-			_, err := extractOutputs(context.Background(), io.Discard, worktree(), project(), "t", []string{"dist", "dist/all.txt"}, nil)
+			m, err := extractOutputs(context.Background(), io.Discard, worktree(), project(), "t", []string{"dist", "dist/all.txt"}, nil)
 
-			require.Error(t, err)
-			assert.Contains(t, err.Error(), "dist/all.txt is given twice")
-			assert.NoDirExists(t, filepath.Join(out(), "t"))
+			require.NoError(t, err)
+			assert.Equal(t, []string{"dist/all.txt"}, slices.Sorted(maps.Keys(m.Entries)))
+			got, err := os.ReadFile(filepath.Join(out(), "t", "dist", "all.txt"))
+			require.NoError(t, err)
+			assert.Equal(t, "x", string(got))
 		})
 
 		t.Run("a failure to move the staging directory is an error", func(t *testing.T) {

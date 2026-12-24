@@ -76,6 +76,17 @@ func TestFileset(t *testing.T) {
 		assert.ElementsMatch(t, []string{"a/x.go", "a/y.go", "b/z.go"}, paths)
 	})
 
+	t.Run("a directory and a pattern that reach the same file give it once", func(t *testing.T) {
+		RunSetup(t)
+		put(t, "a/x.go")
+		put(t, "a/y.txt")
+
+		paths, err := run(t, &filesetSpec{Include: []string{"a", "a/*.go"}})
+
+		require.NoError(t, err)
+		assert.ElementsMatch(t, []string{"a/x.go", "a/y.txt"}, paths)
+	})
+
 	t.Run("a pattern does not match the files in tj-out or in a .git directory", func(t *testing.T) {
 		RunSetup(t)
 		put(t, "main.go")

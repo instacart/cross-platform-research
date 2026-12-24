@@ -78,9 +78,9 @@ The project directory is not changed except for `tj-out`, which ignores itself: 
 shows the outputs. A declared input that does not
 exist, or a declared output that the command did not create, is an error. Paths are
 relative to the project (inputs) or to the directory the command runs in (outputs), use
-forward slashes and cannot leave them. Within **one target**, a path inside another path
-listed in the same field (`src` and `src/x.txt` in `inputs`, `dist` and `dist/all.txt` in
-`outputs`) is an error, and a copy never overwrites a file. Different targets cannot collide
+forward slashes and cannot leave them. A path inside another path listed in the same field
+(`src` and `src/x.txt` in `inputs`, `dist` and `dist/all.txt` in `outputs`) gives its file once.
+Two targets that bring the same path with `:name` are an error. Different targets cannot collide
 on their outputs: each has its own worktree and its own `tj-out/<target>/`. Symlinks are not
 supported yet, and the outputs of a target are used through `:name`, not through a path
 (`inputs` cannot be under `tj-out`). A `:name` brings the files the target made in this run,
@@ -138,11 +138,11 @@ An entry with `*`, `?`, `[` or `{` is a pattern, written as in
 a set, `{a,b}` is a choice, and `**` as a whole name stands for any number of directories, so
 `internal/**/*.go` is every Go file under `internal`. A pattern gives files only, and never a file
 under `tj-out` or in a directory named `.git`. A file that two patterns match is in the set once. A pattern that
-matches no file is an error, as a path that does not exist is. A path of a directory and a pattern
-that matches a file inside it name that file twice, which is an error (as it is for two inputs).
+matches no file is an error, as a path that does not exist is. A directory and a pattern that matches
+a file inside it give that file once.
 
 `exclude` takes paths and patterns, written the same way and checked the same way (relative paths
-of the project, no labels, none listed twice), except that an entry may be inside another one. It
+of the project, no labels, none listed twice), except that an entry may be under `tj-out`. It
 leaves out the files its entries match. An entry that matches a directory leaves out everything in
 it. It takes away from what `include` names, so an `exclude` that takes all of it leaves an empty
 set, and it is not an error.

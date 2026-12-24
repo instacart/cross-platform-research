@@ -4,8 +4,10 @@ import (
 	"errors"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"syscall"
 	"testing"
 
@@ -159,21 +161,40 @@ func TestAddInputs(t *testing.T) {
 		assert.ErrorContains(t, err, "the outputs of target gen are not known: it did not run before")
 	})
 
-	t.Run("a path that two inputs provide is an error, even for the same file", func(t *testing.T) {
+	t.Run("a file that two paths of the project reach is in once", func(t *testing.T) {
 		RunSetup(t)
 		put(t, project(), "src/x.txt", "3", 0o644)
+		put(t, project(), "src/y.txt", "4", 0o644)
+
+		m, _, err := addInputs(files(), project(), []string{"src/x.txt", "src", "src/y.txt"}, made())
+
+		require.NoError(t, err)
+		assert.Equal(t, []string{"src/x.txt", "src/y.txt"}, slices.Sorted(maps.Keys(m.Entries)))
+		assert.Equal(t, plainFile("3"), m.Entries["src/x.txt"])
+	})
+
+	t.Run("a path that two targets provide is an error, even for the same file", func(t *testing.T) {
+		RunSetup(t)
 		made()["one"] = manifest.Manifest{Entries: map[string]key.Key{"x.txt": plainFile("1")}}
 		made()["two"] = manifest.Manifest{Entries: map[string]key.Key{"x.txt": plainFile("2")}}
 
-		_, _, nested := addInputs(files(), project(), []string{"src", "src/x.txt"}, made())
-		_, _, targets := addInputs(files(), project(), []string{":one", ":two"}, made())
+		_, _, err := addInputs(files(), project(), []string{":one", ":two"}, made())
 
-		assert.ErrorContains(t, nested, "src/x.txt is given twice")
-		assert.ErrorContains(t, nested, "by input src and by input src/x.txt")
-		assert.ErrorContains(t, nested, "input src/x.txt")
-		assert.ErrorContains(t, targets, "x.txt is given twice")
-		assert.ErrorContains(t, targets, "by input :one and by input :two")
-		assert.ErrorContains(t, targets, "input :two")
+		assert.ErrorContains(t, err, "x.txt is given twice")
+		assert.ErrorContains(t, err, "by input :one and by input :two")
+		assert.ErrorContains(t, err, "input :two")
+	})
+
+	t.Run("a path that a target and the project both provide is an error, in either order", func(t *testing.T) {
+		RunSetup(t)
+		put(t, project(), "x.txt", "3", 0o644)
+		made()["one"] = manifest.Manifest{Entries: map[string]key.Key{"x.txt": plainFile("3")}}
+
+		_, _, targetFirst := addInputs(files(), project(), []string{":one", "x.txt"}, made())
+		_, _, projectFirst := addInputs(files(), project(), []string{"x.txt", ":one"}, made())
+
+		assert.ErrorContains(t, targetFirst, "by input :one and by input x.txt")
+		assert.ErrorContains(t, projectFirst, "by input x.txt and by input :one")
 	})
 
 	t.Run("a path that is a file in one input and a directory in another is an error", func(t *testing.T) {

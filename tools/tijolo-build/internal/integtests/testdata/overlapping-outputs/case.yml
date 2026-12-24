@@ -1,3 +1,0 @@
-exit_code: 1
-stderr:
-  contains: ["outputs entry \"dist/all.txt\" is inside \"dist\", which is also listed"]

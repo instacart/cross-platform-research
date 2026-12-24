@@ -26,8 +26,10 @@ import (
 // only when the store does not have it.
 //
 // An input that does not exist, or that has a symlink or a special file in it, is
-// an error, and so is a path that two inputs give, even when they would give the
-// same file. A directory brings the files under it, and one with no files in it
+// an error, and so is a path that two inputs give by their targets (":name"), or
+// by a target and a path of the project, even when they would give the same file.
+// A file that two paths of the project reach (a directory and a file in it) is
+// in once. A directory brings the files under it, and one with no files in it
 // brings nothing. The manifest has a key (its Key is checked here, so a name that a
 // manifest cannot hold fails the target).
 func addInputs(s store.Store, projectDir string, inputs []string, made map[string]manifest.Manifest) (manifest.Manifest, key.Key, error) {
@@ -70,6 +72,12 @@ func collect(s store.Store, projectDir string, inputs []string, made map[string]
 			// (opening a pipe would wait for the other end).
 			if !d.Type().IsRegular() {
 				return merrors.Errorf("%s is not a regular file or a directory (symlinks are not supported yet)", path)
+			}
+			if first, ok := from[path]; ok {
+				if _, dep := dependency(first); !dep {
+					// The same file of the project, reached by two paths.
+					return nil
+				}
 			}
 			if err := claim(path, rel); err != nil {
 				return err

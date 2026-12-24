@@ -42,9 +42,9 @@ func isPattern(entry string) bool { return strings.ContainsAny(entry, patternCha
 var includeRules = pathListRules{field: "include", one: "include entry", many: "include entries"}
 
 // excludeRules are the rules for the exclude list: paths and patterns of the
-// project. An entry that is inside another one, or under tj-out, takes nothing
-// that was not taken already, so neither is an error.
-var excludeRules = pathListRules{field: "exclude", one: "exclude entry", many: "exclude entries", underOutDir: true, nested: true}
+// project. An entry under tj-out takes nothing that was not taken already, so
+// it is not an error.
+var excludeRules = pathListRules{field: "exclude", one: "exclude entry", many: "exclude entries", underOutDir: true}
 
 // outputs lists the paths the target names, which is what lets other targets use
 // it.

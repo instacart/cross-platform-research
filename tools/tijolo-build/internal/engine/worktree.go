@@ -417,7 +417,8 @@ func copyPerm(mode fs.FileMode) fs.FileMode {
 // under dst. A file is 0755 if the owner can execute it and 0644 otherwise, as
 // copyPerm says. Paths are slash-separated until they
 // reach the filesystem. Directories are made when a file needs them, so a directory
-// with no files in it is not copied. Symlinks are not supported yet.
+// with no files in it is not copied. A file that is there already (copied by
+// another path of the same src) is left as it is. Symlinks are not supported yet.
 func copyTree(src fs.FS, rel, dst string) error {
 	return fs.WalkDir(src, rel, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -438,7 +439,8 @@ func copyTree(src fs.FS, rel, dst string) error {
 				return merrors.Wrap(err)
 			}
 			if err := copyFile(src, path, target, copyPerm(info.Mode())); errors.Is(err, fs.ErrExist) {
-				return merrors.Errorf("%s is given twice: two of the declared paths provide it", path)
+				// Another path of the same worktree reached this file already.
+				return nil
 			} else if err != nil {
 				return merrors.Wrap(err)
 			}
@@ -463,7 +465,7 @@ func copyFile(src fs.FS, rel, target string, perm fs.FileMode) error {
 // writeFile makes the file target with the bytes of r and the permissions perm
 // (as they are, whatever the umask).
 func writeFile(target string, r io.Reader, perm fs.FileMode) (err error) {
-	// O_EXCL: two paths that give the same file are a mistake, not something to overwrite.
+	// O_EXCL: a file is never overwritten; what an existing one means is for the caller.
 	out, err := os.OpenFile(target, os.O_CREATE|os.O_EXCL|os.O_WRONLY, perm)
 	if err = copyOpenErrHook.Apply(err); err != nil {
 		return err
