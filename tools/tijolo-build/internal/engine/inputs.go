@@ -33,22 +33,23 @@ import (
 // brings nothing. The manifest has a key (its Key is checked here, so a name that a
 // manifest cannot hold fails the target).
 func addInputs(s store.Store, projectDir string, inputs []string, made map[string]manifest.Manifest) (manifest.Manifest, key.Key, error) {
-	return collect(s, projectDir, inputs, made, nil)
+	return collect(s, projectDir, "input", inputs, made, nil)
 }
 
 // collect is addInputs that leaves out what skip says to skip: a file or a
 // directory (with all that is in it) of the project. skip is given the path
 // relative to the project, with slashes; it can be the path of an input itself
 // (skipping a listed directory brings nothing, and is not an error). It is not
-// asked about the outputs of the targets that ":name" inputs take.
-func collect(s store.Store, projectDir string, inputs []string, made map[string]manifest.Manifest, skip func(path string) bool) (manifest.Manifest, key.Key, error) {
+// asked about the outputs of the targets that ":name" inputs take. noun is what
+// an entry of inputs is called in a message ("input", "output", "include entry").
+func collect(s store.Store, projectDir, noun string, inputs []string, made map[string]manifest.Manifest, skip func(path string) bool) (manifest.Manifest, key.Key, error) {
 	entries := map[string]key.Key{}
 	// from is the input that provides each path.
 	from := map[string]string{}
 	// claim fails when a path was given already by another input, and names both.
 	claim := func(path, in string) error {
 		if first, ok := from[path]; ok {
-			return merrors.Errorf("%s is given twice: by input %s and by input %s", path, first, in)
+			return merrors.Errorf("%s is given twice: by %s %s and by %s %s", path, noun, first, noun, in)
 		}
 		from[path] = in
 		return nil
@@ -96,23 +97,23 @@ func collect(s store.Store, projectDir string, inputs []string, made map[string]
 			if !ok {
 				return manifest.Manifest{}, key.Key{}, merrors.Wrap(
 					merrors.Errorf("the outputs of target %s are not known: it did not run before", name),
-					merrors.WithMessagef("input %s", in))
+					merrors.WithMessagef("%s %s", noun, in))
 			}
 			for _, path := range slices.Sorted(maps.Keys(outs.Entries)) {
 				if err := claim(path, in); err != nil {
-					return manifest.Manifest{}, key.Key{}, merrors.Wrap(err, merrors.WithMessagef("input %s", in))
+					return manifest.Manifest{}, key.Key{}, merrors.Wrap(err, merrors.WithMessagef("%s %s", noun, in))
 				}
 				entries[path] = outs.Entries[path]
 			}
 			continue
 		}
 		if err := checkSource(projectDir, in); errors.Is(err, fs.ErrNotExist) {
-			return manifest.Manifest{}, key.Key{}, merrors.Errorf("input %s does not exist in the project", in)
+			return manifest.Manifest{}, key.Key{}, merrors.Errorf("%s %s does not exist in the project", noun, in)
 		} else if err != nil {
-			return manifest.Manifest{}, key.Key{}, merrors.Wrap(err, merrors.WithMessagef("input %s", in))
+			return manifest.Manifest{}, key.Key{}, merrors.Wrap(err, merrors.WithMessagef("%s %s", noun, in))
 		}
 		if err := add(projectDir, in); err != nil {
-			return manifest.Manifest{}, key.Key{}, merrors.Wrap(err, merrors.WithMessagef("input %s", in))
+			return manifest.Manifest{}, key.Key{}, merrors.Wrap(err, merrors.WithMessagef("%s %s", noun, in))
 		}
 	}
 	m := manifest.Manifest{Entries: entries}
@@ -122,10 +123,10 @@ func collect(s store.Store, projectDir string, inputs []string, made map[string]
 		data, err = m.Encode()
 	}
 	if err != nil {
-		return manifest.Manifest{}, key.Key{}, merrors.Wrap(err, merrors.WithMessage("cannot make the key of its inputs"))
+		return manifest.Manifest{}, key.Key{}, merrors.Wrap(err, merrors.WithMessage("cannot make the key of the manifest"))
 	}
 	if err := s.Put(k, bytes.NewReader(data)); err != nil {
-		return manifest.Manifest{}, key.Key{}, merrors.Wrap(err, merrors.WithMessage("cannot keep the manifest of its inputs"))
+		return manifest.Manifest{}, key.Key{}, merrors.Wrap(err, merrors.WithMessage("cannot keep the manifest"))
 	}
 	return m, k, nil
 }

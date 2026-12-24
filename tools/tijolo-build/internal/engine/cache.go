@@ -1,12 +1,9 @@
 package engine
 
 import (
-	"bytes"
 	"fmt"
 	"io"
-	"os"
 	"path/filepath"
-	"sort"
 	"time"
 
 	"github.com/instacart/go-merrors/merrors"
@@ -93,42 +90,8 @@ func openCache(dir string, mode actionMode, stderr io.Writer, now time.Time) *ca
 	return newCache(files, actions, mode)
 }
 
-// keepOutputs puts the outputs of a target in the store: the files, which are in
-// dir at the paths of m, and the manifest m.
-func (c *cache) keepOutputs(dir string, m manifest.Manifest) error {
-	paths := make([]string, 0, len(m.Entries))
-	for path := range m.Entries {
-		paths = append(paths, path)
-	}
-	sort.Strings(paths)
-	for _, path := range paths {
-		if err := c.keepFile(filepath.Join(dir, filepath.FromSlash(path)), m, path); err != nil {
-			return err
-		}
-	}
-	k, err := m.Key()
-	var data []byte
-	if err == nil {
-		data, err = m.Encode()
-	}
-	if err != nil {
-		return merrors.Wrap(err)
-	}
-	return merrors.Wrap(c.store.Put(k, bytes.NewReader(data)), merrors.WithMessage("cannot keep the manifest of its outputs"))
-}
-
-// keepFile puts one file of the outputs in the store.
-func (c *cache) keepFile(file string, m manifest.Manifest, path string) error {
-	f, err := os.Open(file)
-	if err != nil {
-		return merrors.Wrap(err)
-	}
-	defer f.Close()
-	return merrors.Wrap(c.store.Put(m.Entries[path], f), merrors.WithMessagef("cannot keep %s", path))
-}
-
 // record remembers that the action a produced the outputs m. The outputs must be
-// in the store already (see keepOutputs), so that a record never names what is
+// in the store already (see extractOutputs), so that a record never names what is
 // not there. A cache that does not use the actions (any mode but useActions)
 // records nothing.
 func (c *cache) record(a actioncache.ActionKey, m manifest.Manifest) error {

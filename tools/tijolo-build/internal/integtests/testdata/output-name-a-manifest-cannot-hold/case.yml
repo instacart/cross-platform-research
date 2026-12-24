@@ -4,5 +4,5 @@ exit_code: 1
 stdout:
   equals: ""
 stderr:
-  contains: ['the path has a backslash', 'target odd: cannot collect its outputs', 'cannot make the key of its outputs']
+  contains: ['the path has a backslash', 'target odd: cannot collect its outputs', 'cannot make the key of the manifest']
 ignore: [tj-out]

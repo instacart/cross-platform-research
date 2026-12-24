@@ -17,7 +17,6 @@ import (
 	"github.com/instacart/go-merrors/merrors"
 	"github.com/instacart/go-testhooks/testhooks"
 
-	"github.com/instacart/cross-platform-research/tools/tijolo-build/internal/fskey"
 	"github.com/instacart/cross-platform-research/tools/tijolo-build/internal/manifest"
 	"github.com/instacart/cross-platform-research/tools/tijolo-build/internal/store"
 	"github.com/instacart/cross-platform-research/tools/tijolo-build/internal/tmputil"
@@ -38,10 +37,6 @@ var (
 	renameErrHook       = testhooks.NewErrHook()
 	stagingMkdirErrHook = testhooks.NewErrHook()
 	ignoreWriteErrHook  = testhooks.NewErrHook()
-	copyInfoErrHook     = testhooks.NewErrHook()
-	copyMkdirErrHook    = testhooks.NewErrHook()
-	copyOpenErrHook     = testhooks.NewErrHook()
-	copyCopyErrHook     = testhooks.NewErrHook()
 )
 
 // outDir is the directory of the project where the outputs of the targets
@@ -217,51 +212,44 @@ func (r *runDir) close() error {
 	return err
 }
 
-// extractOutputs copies the outputs of a target from the worktree to
-// <projectDir>/tj-out/<target>/ and returns what they are: the manifest of the
-// files, which has the key of the fileset they make (its Key is checked here, so a
-// name that a manifest cannot hold fails the target).
-// The outputs are put together in a new staging directory under tj-out and then
-// moved into place, so a failure leaves what an earlier run produced and a
-// success replaces it completely. The key is made from that staged copy, so it
-// does not depend on what is in tj-out/<target> (another run that replaces it, or
-// a person who edits it, does not change it); another process of the same user
-// could still write into the staging directory before it is moved. A target
-// without outputs has the key of the empty fileset.
-func extractOutputs(ctx context.Context, stderr io.Writer, worktree, projectDir, target string, outputs []string, keep func(dir string, m manifest.Manifest) error) (manifest.Manifest, error) {
+// extractOutputs puts the outputs of a target, which are in the worktree, in the
+// store, writes them to <projectDir>/tj-out/<target>/ and returns what they are:
+// the manifest of the files, which has the key of the fileset they make (its Key
+// is checked here, so a name that a manifest cannot hold fails the target).
+// The files and the manifest are in the store before anything is written under
+// tj-out, so a failure to keep them leaves what an earlier run produced. The
+// outputs are then put together in a new staging directory under tj-out, from
+// the store, and moved into place, so a failure leaves what an earlier run
+// produced and a success replaces it completely. The key is made from the files
+// of the worktree, so it does not depend on what is in tj-out/<target> (another
+// run that replaces it, or a person who edits it, does not change it); another
+// process of the same user could still write into the staging directory before
+// it is moved. A target without outputs has the key of the empty fileset.
+func extractOutputs(ctx context.Context, stderr io.Writer, s store.Store, worktree, projectDir, target string, outputs []string) (manifest.Manifest, error) {
 	dst := filepath.Join(projectDir, outDir, target)
-	if len(outputs) == 0 {
-		// Kept before the old outputs are removed, like for any other target: a failing keep leaves them.
-		if err := keepOutputsOf(keep, "", manifest.Manifest{}); err != nil {
-			return manifest.Manifest{}, err
+	for _, out := range outputs {
+		if err := ctx.Err(); err != nil {
+			return manifest.Manifest{}, merrors.Wrap(err)
 		}
+		if err := checkSource(worktree, out); err != nil {
+			if errors.Is(err, fs.ErrNotExist) {
+				return manifest.Manifest{}, merrors.Errorf("declared output %s was not created", out)
+			}
+			return manifest.Manifest{}, merrors.Wrap(err, merrors.WithMessagef("output %s", out))
+		}
+	}
+	m, k, err := collect(s, worktree, "output", outputs, nil, nil)
+	if err != nil {
+		return manifest.Manifest{}, err
+	}
+	if len(outputs) == 0 {
 		if err := os.RemoveAll(dst); err != nil {
 			return manifest.Manifest{}, merrors.Wrap(err)
 		}
-		return manifest.Manifest{}, nil
+		return m, nil
 	}
-	var m manifest.Manifest
-	err := withStaging(ctx, stderr, projectDir, target, func(staging string) error {
-		tree := os.DirFS(worktree)
-		for _, out := range outputs {
-			if err := ctx.Err(); err != nil {
-				return merrors.Wrap(err)
-			}
-			if err := checkSource(worktree, out); err != nil {
-				if errors.Is(err, fs.ErrNotExist) {
-					return merrors.Errorf("declared output %s was not created", out)
-				}
-				return merrors.Wrap(err, merrors.WithMessagef("output %s", out))
-			}
-			if err := copyTree(tree, out, staging); err != nil {
-				return err
-			}
-		}
-		var err error
-		if m, err = manifestOfDir(staging); err != nil {
-			return err
-		}
-		return keepOutputsOf(keep, staging, m)
+	err = withStaging(ctx, stderr, projectDir, target, func(staging string) error {
+		return merrors.Wrap(store.Materialize(ctx, s, k, staging, store.Private))
 	})
 	if err != nil {
 		return manifest.Manifest{}, err
@@ -343,29 +331,6 @@ func replaceOutputs(staging, dst string) error {
 	return merrors.Wrap(renameErrHook.Apply(os.Rename(staging, dst)))
 }
 
-// keepOutputsOf calls keep, when there is one, with the collected outputs: the
-// directory they are in (staging, before they are moved into tj-out) and their
-// manifest.
-func keepOutputsOf(keep func(dir string, m manifest.Manifest) error, dir string, m manifest.Manifest) error {
-	if keep == nil {
-		return nil
-	}
-	return keep(dir, m)
-}
-
-// manifestOfDir is the manifest of the files under dir, with their paths relative
-// to it, as they were collected, and checked to have a key.
-func manifestOfDir(dir string) (manifest.Manifest, error) {
-	m, err := fskey.ManifestFromPaths(os.DirFS(dir), []string{"."})
-	if err != nil {
-		return manifest.Manifest{}, merrors.Wrap(err, merrors.WithMessage("cannot read its outputs"))
-	}
-	if _, err := m.Key(); err != nil {
-		return manifest.Manifest{}, merrors.Wrap(err, merrors.WithMessage("cannot make the key of its outputs"))
-	}
-	return m, nil
-}
-
 // ensureIgnoreFile makes git ignore the outputs of the build, so that no
 // project has to remember to: tj-out/.gitignore holds a "*" (which also hides
 // the file itself). A file that is already there is left as it is.
@@ -401,83 +366,4 @@ func checkSource(root, rel string) error {
 		}
 	}
 	return nil
-}
-
-// copyPerm is the permission of a copy of a file: 0755 when the owner can
-// execute it, and 0644 otherwise. That is all a key records (like git), so a
-// file looks the same after a run and after a restore from the cache.
-func copyPerm(mode fs.FileMode) fs.FileMode {
-	if mode&0o100 != 0 {
-		return 0o755
-	}
-	return 0o644
-}
-
-// copyTree copies the file or directory rel of src to the same relative path
-// under dst. A file is 0755 if the owner can execute it and 0644 otherwise, as
-// copyPerm says. Paths are slash-separated until they
-// reach the filesystem. Directories are made when a file needs them, so a directory
-// with no files in it is not copied. A file that is there already (copied by
-// another path of the same src) is left as it is. Symlinks are not supported yet.
-func copyTree(src fs.FS, rel, dst string) error {
-	return fs.WalkDir(src, rel, func(path string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return merrors.Wrap(err)
-		}
-		target := filepath.Join(dst, filepath.FromSlash(path))
-		info, err := d.Info()
-		if err = copyInfoErrHook.Apply(err); err != nil {
-			return merrors.Wrap(err)
-		}
-		switch {
-		case d.IsDir():
-			// Not made here: a fileset has files only (like git), so a directory
-			// exists when a file needs it.
-			return nil
-		case info.Mode().IsRegular():
-			if err := copyMkdirErrHook.Apply(os.MkdirAll(filepath.Dir(target), 0o755)); err != nil {
-				return merrors.Wrap(err)
-			}
-			if err := copyFile(src, path, target, copyPerm(info.Mode())); errors.Is(err, fs.ErrExist) {
-				// Another path of the same worktree reached this file already.
-				return nil
-			} else if err != nil {
-				return merrors.Wrap(err)
-			}
-			return nil
-		default:
-			return merrors.Errorf("%s is not a regular file or a directory (symlinks are not supported yet)", path)
-		}
-	})
-}
-
-// copyFile copies the file rel of src to target with the given permissions,
-// streaming it so that a large file does not have to fit in memory.
-func copyFile(src fs.FS, rel, target string, perm fs.FileMode) error {
-	in, err := src.Open(rel)
-	if err != nil {
-		return err
-	}
-	defer in.Close()
-	return writeFile(target, in, perm)
-}
-
-// writeFile makes the file target with the bytes of r and the permissions perm
-// (as they are, whatever the umask).
-func writeFile(target string, r io.Reader, perm fs.FileMode) (err error) {
-	// O_EXCL: a file is never overwritten; what an existing one means is for the caller.
-	out, err := os.OpenFile(target, os.O_CREATE|os.O_EXCL|os.O_WRONLY, perm)
-	if err = copyOpenErrHook.Apply(err); err != nil {
-		return err
-	}
-	defer func() {
-		if closeErr := out.Close(); err == nil {
-			err = closeErr
-		}
-	}()
-	_, err = io.Copy(out, r)
-	if err = copyCopyErrHook.Apply(err); err != nil {
-		return err
-	}
-	return os.Chmod(target, perm) // OpenFile applies the umask
 }

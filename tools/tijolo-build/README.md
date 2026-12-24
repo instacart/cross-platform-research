@@ -67,8 +67,9 @@ targets:
 
 The command does not run in the project directory. `tj` makes a private temporary directory
 (`<temp>/tj-<random>/worktree`), copies the declared `inputs` into it, runs the command there
-and, if it succeeds, copies the declared `outputs` to `tj-out/<target>/` in the project
-(replacing what an earlier run left there, and leaving it alone if collecting fails).
+and, if it succeeds, puts the declared `outputs` in the store and writes them from there to
+`tj-out/<target>/` in the project (replacing what an earlier run left there, and leaving it alone if
+keeping them fails).
 The command therefore sees only its inputs, and only the environment its `env` lists: `NAME` takes
 the value `NAME` has in the environment of `tj` (and is left out when it has none), and
 `NAME=value` sets it. Without `env` the command sees an empty environment (the shell then uses its

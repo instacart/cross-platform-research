@@ -149,7 +149,7 @@ func runFileset(_ context.Context, o Options, rd *runDir, t Target) (manifest.Ma
 	if err != nil {
 		return manifest.Manifest{}, merrors.Wrap(err, merrors.WithMessagef("target %s: cannot collect its files", t.Name))
 	}
-	m, _, err := collect(rd.cache.store, o.Dir, paths, rd.made, excluder(spec.Exclude))
+	m, _, err := collect(rd.cache.store, o.Dir, "include entry", paths, rd.made, excluder(spec.Exclude))
 	if err != nil {
 		return manifest.Manifest{}, merrors.Wrap(err, merrors.WithMessagef("target %s: cannot collect its files", t.Name))
 	}

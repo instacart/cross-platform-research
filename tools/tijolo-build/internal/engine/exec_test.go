@@ -249,8 +249,11 @@ func TestExec(t *testing.T) {
 		s, actions := fakes(t)
 		cached(t, s, actions, "tr a-z A-Z < a > b", []string{"b"})
 		require.NoError(t, os.RemoveAll(filepath.Join(dir(), "tj-out")))
+		blob, err := s.LocalPath(plainFile("HELLO"))
+		require.NoError(t, err)
+		require.NoError(t, os.Remove(blob))
 
-		cached(t, flakyStore{Store: s, hide: func(k key.Key) bool { return k == plainFile("HELLO") }}, actions, "tr a-z A-Z < a > b", []string{"b"})
+		cached(t, s, actions, "tr a-z A-Z < a > b", []string{"b"})
 
 		assert.Equal(t, 2, runCount(t), "a miss: the command ran")
 		assert.Equal(t, "HELLO", output(t, "b"))
@@ -277,7 +280,17 @@ func TestExec(t *testing.T) {
 		s, actions := fakes(t)
 		cached(t, s, actions, "tr a-z A-Z < a > b", []string{"b"})
 
-		m := cached(t, flakyStore{Store: s, gone: func(k key.Key) bool { return k == plainFile("HELLO") }}, actions, "tr a-z A-Z < a > b", []string{"b"})
+		// The file is gone for the restore, which opens it first, and is there for
+		// what the run that follows keeps and writes.
+		goneOnce := true
+		gone := func(k key.Key) bool {
+			if k != plainFile("HELLO") || !goneOnce {
+				return false
+			}
+			goneOnce = false
+			return true
+		}
+		m := cached(t, flakyStore{Store: s, gone: gone}, actions, "tr a-z A-Z < a > b", []string{"b"})
 
 		assert.Equal(t, 2, runCount(t), "the command ran")
 		assert.Equal(t, plainFile("HELLO"), m.Entries["b"])
@@ -293,7 +306,7 @@ func TestExec(t *testing.T) {
 
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "target t: cannot collect its inputs")
-		assert.Contains(t, err.Error(), "cannot make the key of its inputs")
+		assert.Contains(t, err.Error(), "cannot make the key of the manifest")
 		assert.NoFileExists(t, filepath.Join(dir(), "tj-out", "t", "ran"))
 	})
 
@@ -418,15 +431,23 @@ func TestExec(t *testing.T) {
 		assert.NoDirExists(t, filepath.Join(dir(), "tj-out"))
 	})
 
-	t.Run("the ignore file exists before anything is written under tj-out, also when collecting fails", func(t *testing.T) {
+	t.Run("nothing is written under tj-out when the outputs cannot be collected", func(t *testing.T) {
 		RunSetup(t)
 
 		require.Error(t, runSpec(&execSpec{Command: "true", Outputs: []string{"missing"}}))
 
+		assert.NoDirExists(t, filepath.Join(dir(), "tj-out"))
+	})
+
+	t.Run("the ignore file exists before anything is written under tj-out", func(t *testing.T) {
+		RunSetup(t)
+
+		require.NoError(t, runSpec(&execSpec{Command: "echo x > f", Outputs: []string{"f"}}))
+
 		got, err := os.ReadFile(filepath.Join(dir(), "tj-out", ".gitignore"))
 		require.NoError(t, err)
 		assert.Equal(t, "*\n", string(got))
-		assert.Empty(t, outputDirs(t, dir()), "no directory of outputs: the target failed")
+		assert.Equal(t, []string{"t"}, outputDirs(t, dir()))
 		assert.Empty(t, stagingLeftovers(t, dir()), "no staging directory and no lock file is left")
 	})
 

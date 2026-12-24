@@ -28,7 +28,9 @@ import (
 	. "github.com/instacart/go-testsetup/testsetup"
 
 	"github.com/instacart/cross-platform-research/tools/tijolo-build/internal/fskey"
+	"github.com/instacart/cross-platform-research/tools/tijolo-build/internal/key"
 	"github.com/instacart/cross-platform-research/tools/tijolo-build/internal/manifest"
+	"github.com/instacart/cross-platform-research/tools/tijolo-build/internal/store"
 	"github.com/instacart/cross-platform-research/tools/tijolo-build/internal/tmputil"
 )
 
@@ -53,6 +55,18 @@ func dirNames(t *testing.T, dir string) []string {
 // errOf drops the manifest of a call that returns a manifest and an error.
 func errOf(_ manifest.Manifest, err error) error { return err }
 
+// cancelAfterPut is a store that cancels a context once it has kept something.
+type cancelAfterPut struct {
+	store.Store
+	cancel context.CancelFunc
+}
+
+func (c cancelAfterPut) Put(k key.Key, r io.Reader) error {
+	err := c.Store.Put(k, r)
+	c.cancel()
+	return err
+}
+
 // errInjector is what the hooks for errors offer: their types are not exported.
 type errInjector interface {
 	WithError(fakeErr error) testhooks.WithSetup
@@ -74,6 +88,10 @@ func TestWorktree(t *testing.T) {
 	project := Let(t, func(t *testing.T) string { return t.TempDir() })
 	tempDir := Let(t, func(t *testing.T) string { return t.TempDir() })
 	worktree := Let(t, func(t *testing.T) string { return t.TempDir() })
+	st := Let(t, func(t *testing.T) *store.FakeStore {
+		s, _ := fakes(t)
+		return s
+	})
 	write := func(t *testing.T, root, name, content string) {
 		t.Helper()
 		path := filepath.Join(root, filepath.FromSlash(name))
@@ -392,33 +410,12 @@ func TestWorktree(t *testing.T) {
 		})
 	})
 
-	t.Run("the steps of a copy that nothing but a failing disk breaks", func(t *testing.T) {
-		hooks := map[string]errInjector{
-			"looking at a file":    copyInfoErrHook,
-			"making its directory": copyMkdirErrHook,
-			"opening the target":   copyOpenErrHook,
-			"copying the content":  copyCopyErrHook,
-		}
-		for name, hook := range hooks {
-			t.Run(name, func(t *testing.T) {
-				RunSetup(t)
-				write(t, worktree(), "src/f", "x")
-				hook.WithError(errors.New("disk trouble")).SetupInTest(t)
-
-				_, err := extractOutputs(context.Background(), io.Discard, worktree(), project(), "t", []string{"src"}, nil)
-
-				require.Error(t, err)
-				assert.Contains(t, err.Error(), "disk trouble")
-			})
-		}
-	})
-
 	t.Run("a failure to write the ignore file is an error and nothing is staged", func(t *testing.T) {
 		RunSetup(t)
 		write(t, worktree(), "f", "x")
 		ignoreWriteErrHook.WithError(errors.New("disk full")).SetupInTest(t)
 
-		_, err := extractOutputs(context.Background(), io.Discard, worktree(), project(), "t", []string{"f"}, nil)
+		_, err := extractOutputs(context.Background(), io.Discard, st(), worktree(), project(), "t", []string{"f"})
 
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "disk full")
@@ -441,7 +438,7 @@ func TestWorktree(t *testing.T) {
 
 			write(t, out(), "t/stale", "left by an earlier run, or by another tj")
 
-			got, err := extractOutputs(context.Background(), io.Discard, worktree(), project(), "t", []string{"d", "g"}, nil)
+			got, err := extractOutputs(context.Background(), io.Discard, st(), worktree(), project(), "t", []string{"d", "g"})
 
 			require.NoError(t, err)
 			gotKey, err := got.Key()
@@ -454,7 +451,7 @@ func TestWorktree(t *testing.T) {
 			require.NoError(t, os.MkdirAll(filepath.Join(out(), "t"), 0o755))
 			write(t, out(), "t/old", "x")
 
-			got, err := extractOutputs(context.Background(), io.Discard, worktree(), project(), "t", nil, nil)
+			got, err := extractOutputs(context.Background(), io.Discard, st(), worktree(), project(), "t", nil)
 
 			require.NoError(t, err)
 			gotKey, err := got.Key()
@@ -467,7 +464,7 @@ func TestWorktree(t *testing.T) {
 			RunSetup(t)
 			require.NoError(t, os.MkdirAll(filepath.Join(worktree(), "d", "empty"), 0o755))
 
-			got, err := extractOutputs(context.Background(), io.Discard, worktree(), project(), "t", []string{"d"}, nil)
+			got, err := extractOutputs(context.Background(), io.Discard, st(), worktree(), project(), "t", []string{"d"})
 
 			require.NoError(t, err)
 			assert.Empty(t, got.Entries)
@@ -475,59 +472,42 @@ func TestWorktree(t *testing.T) {
 			assert.NoDirExists(t, filepath.Join(out(), "t", "d"))
 		})
 
-		t.Run("keep is called with the staged copy and its manifest, before the outputs are moved into tj-out", func(t *testing.T) {
+		t.Run("the files and the manifest of the outputs are in the store", func(t *testing.T) {
 			RunSetup(t)
 			write(t, worktree(), "d/f", "hello")
-			var gotDir string
-			var gotPaths []string
-			var movedWhenCalled bool
-			keep := func(dir string, m manifest.Manifest) error {
-				gotDir = dir
-				for path := range m.Entries {
-					gotPaths = append(gotPaths, path)
-				}
-				_, err := os.Stat(filepath.Join(dir, "d", "f"))
-				require.NoError(t, err, "the files are in the directory it is given")
-				movedWhenCalled = dirExists(filepath.Join(out(), "t"))
-				return nil
-			}
 
-			_, err := extractOutputs(context.Background(), io.Discard, worktree(), project(), "t", []string{"d"}, keep)
+			m, err := extractOutputs(context.Background(), io.Discard, st(), worktree(), project(), "t", []string{"d"})
 
 			require.NoError(t, err)
-			assert.Equal(t, []string{"d/f"}, gotPaths)
-			assert.False(t, movedWhenCalled, "tj-out/t did not exist yet")
-			assert.NotEqual(t, filepath.Join(out(), "t"), gotDir)
+			mk, err := m.Key()
+			require.NoError(t, err)
+			assert.ElementsMatch(t, []key.Key{plainFile("hello"), mk}, st().Keys())
 			assert.FileExists(t, filepath.Join(out(), "t", "d", "f"))
 		})
 
-		t.Run("a keep that fails fails the target and leaves the old outputs", func(t *testing.T) {
+		t.Run("a store that cannot keep the outputs fails the target and leaves the old outputs", func(t *testing.T) {
 			RunSetup(t)
 			write(t, worktree(), "f", "new")
 			write(t, out(), "t/old", "x")
+			full := failingStore{Store: st(), fail: func(key.Key) bool { return true }}
 
-			_, err := extractOutputs(context.Background(), io.Discard, worktree(), project(), "t", []string{"f"}, func(string, manifest.Manifest) error { return errors.New("cache is full") })
+			_, err := extractOutputs(context.Background(), io.Discard, full, worktree(), project(), "t", []string{"f"})
 
 			require.Error(t, err)
-			assert.Contains(t, err.Error(), "cache is full")
+			assert.Contains(t, err.Error(), "store is full")
 			assert.FileExists(t, filepath.Join(out(), "t", "old"))
 			assert.NoFileExists(t, filepath.Join(out(), "t", "f"))
 		})
 
-		t.Run("keep is called for a target without outputs too, with an empty manifest, and a failing keep leaves the old outputs", func(t *testing.T) {
+		t.Run("a store that cannot keep the manifest of a target without outputs leaves the old outputs", func(t *testing.T) {
 			RunSetup(t)
 			write(t, out(), "t/old", "x")
-			calls := 0
-			keep := func(_ string, m manifest.Manifest) error {
-				calls++
-				assert.Empty(t, m.Entries)
-				return errors.New("cache is full")
-			}
+			full := failingStore{Store: st(), fail: func(key.Key) bool { return true }}
 
-			_, err := extractOutputs(context.Background(), io.Discard, worktree(), project(), "t", nil, keep)
+			_, err := extractOutputs(context.Background(), io.Discard, full, worktree(), project(), "t", nil)
 
 			require.Error(t, err)
-			assert.Equal(t, 1, calls)
+			assert.Contains(t, err.Error(), "store is full")
 			assert.FileExists(t, filepath.Join(out(), "t", "old"))
 		})
 
@@ -536,7 +516,7 @@ func TestWorktree(t *testing.T) {
 			write(t, out(), "t/old", "x")
 			lock(t, filepath.Join(out(), "t"), 0o555)
 
-			assertDenied(t, errOf(extractOutputs(context.Background(), io.Discard, worktree(), project(), "t", nil, nil)), "old")
+			assertDenied(t, errOf(extractOutputs(context.Background(), io.Discard, st(), worktree(), project(), "t", nil)), "old")
 		})
 
 		t.Run("an output named so that a manifest cannot hold it is an error, and the old outputs stay", func(t *testing.T) {
@@ -544,24 +524,11 @@ func TestWorktree(t *testing.T) {
 			write(t, worktree(), "d/a\\b", "x")
 			write(t, out(), "t/old", "x")
 
-			_, err := extractOutputs(context.Background(), io.Discard, worktree(), project(), "t", []string{"d"}, nil)
+			_, err := extractOutputs(context.Background(), io.Discard, st(), worktree(), project(), "t", []string{"d"})
 
 			require.Error(t, err)
-			assert.Contains(t, err.Error(), "cannot make the key of its outputs")
+			assert.Contains(t, err.Error(), "cannot make the key of the manifest")
 			assert.FileExists(t, filepath.Join(out(), "t", "old"))
-		})
-
-		t.Run("manifestOfDir reports what it cannot read", func(t *testing.T) {
-			RunSetup(t)
-			write(t, worktree(), "f", "x")
-			if err := os.Symlink("f", filepath.Join(worktree(), "link")); err != nil {
-				t.Skipf("this system cannot make a symlink: %v", err)
-			}
-
-			_, err := manifestOfDir(worktree())
-
-			require.Error(t, err)
-			assert.Contains(t, err.Error(), "cannot read its outputs")
 		})
 
 		t.Run("a project directory that cannot be written is an error", func(t *testing.T) {
@@ -569,7 +536,7 @@ func TestWorktree(t *testing.T) {
 			write(t, worktree(), "f", "x")
 			lock(t, project(), 0o555)
 
-			_, err := extractOutputs(context.Background(), io.Discard, worktree(), project(), "t", []string{"f"}, nil)
+			_, err := extractOutputs(context.Background(), io.Discard, st(), worktree(), project(), "t", []string{"f"})
 
 			assertDenied(t, err, "tj-out")
 			assert.NoDirExists(t, out())
@@ -582,14 +549,14 @@ func TestWorktree(t *testing.T) {
 			lock(t, out(), 0o555)
 
 			// No ignore file yet: creating it fails, and nothing else was made.
-			assertDenied(t, errOf(extractOutputs(context.Background(), io.Discard, worktree(), project(), "t", []string{"f"}, nil)), ".gitignore")
+			assertDenied(t, errOf(extractOutputs(context.Background(), io.Discard, st(), worktree(), project(), "t", []string{"f"})), ".gitignore")
 			assert.NoFileExists(t, filepath.Join(out(), ".gitignore"))
 
 			// With the ignore file there, it is the staging directory that cannot be made.
 			require.NoError(t, os.Chmod(out(), 0o755))
 			write(t, out(), ".gitignore", "*\n")
 			require.NoError(t, os.Chmod(out(), 0o555))
-			assertDenied(t, errOf(extractOutputs(context.Background(), io.Discard, worktree(), project(), "t", []string{"f"}, nil)), filepath.Base(stagingDir(project()))) // the directory of the staging directories
+			assertDenied(t, errOf(extractOutputs(context.Background(), io.Discard, st(), worktree(), project(), "t", []string{"f"})), filepath.Base(stagingDir(project()))) // the directory of the staging directories
 			got, err := os.ReadFile(filepath.Join(out(), ".gitignore"))
 			require.NoError(t, err)
 			assert.Equal(t, "*\n", string(got))
@@ -603,7 +570,10 @@ func TestWorktree(t *testing.T) {
 			write(t, worktree(), "d/locked/x", "x")
 			lock(t, filepath.Join(worktree(), "d", "locked"), 0)
 
-			assertDenied(t, errOf(extractOutputs(context.Background(), io.Discard, worktree(), project(), "t", []string{"d"}, nil)), "locked")
+			_, err := extractOutputs(context.Background(), io.Discard, st(), worktree(), project(), "t", []string{"d"})
+
+			assertDenied(t, err, "locked")
+			assert.Contains(t, err.Error(), "output d", "the entry is called an output")
 			assert.NoDirExists(t, filepath.Join(out(), "t"))
 		})
 
@@ -612,7 +582,7 @@ func TestWorktree(t *testing.T) {
 			write(t, worktree(), "secret", "x")
 			lock(t, filepath.Join(worktree(), "secret"), 0)
 
-			assertDenied(t, errOf(extractOutputs(context.Background(), io.Discard, worktree(), project(), "t", []string{"secret"}, nil)), "secret")
+			assertDenied(t, errOf(extractOutputs(context.Background(), io.Discard, st(), worktree(), project(), "t", []string{"secret"})), "secret")
 			assert.NoDirExists(t, filepath.Join(out(), "t"))
 		})
 
@@ -621,7 +591,7 @@ func TestWorktree(t *testing.T) {
 			write(t, worktree(), "d/ok", "ok")
 			require.NoError(t, syscall.Mkfifo(filepath.Join(worktree(), "d", "pipe"), 0o644))
 
-			_, err := extractOutputs(context.Background(), io.Discard, worktree(), project(), "t", []string{"d"}, nil)
+			_, err := extractOutputs(context.Background(), io.Discard, st(), worktree(), project(), "t", []string{"d"})
 
 			require.Error(t, err)
 			assert.Contains(t, err.Error(), "d/pipe is not a regular file or a directory")
@@ -633,7 +603,7 @@ func TestWorktree(t *testing.T) {
 			write(t, worktree(), "locked/x", "x")
 			lock(t, filepath.Join(worktree(), "locked"), 0)
 
-			_, err := extractOutputs(context.Background(), io.Discard, worktree(), project(), "t", []string{"locked/x"}, nil)
+			_, err := extractOutputs(context.Background(), io.Discard, st(), worktree(), project(), "t", []string{"locked/x"})
 
 			require.Error(t, err)
 			assert.Contains(t, err.Error(), "output locked/x")
@@ -645,7 +615,7 @@ func TestWorktree(t *testing.T) {
 			write(t, out(), "t/ro/old", "old")
 			lock(t, filepath.Join(out(), "t", "ro"), 0o555)
 
-			_, err := extractOutputs(context.Background(), io.Discard, worktree(), project(), "t", []string{"f"}, nil)
+			_, err := extractOutputs(context.Background(), io.Discard, st(), worktree(), project(), "t", []string{"f"})
 
 			assertDenied(t, err, "ro")
 			assert.FileExists(t, filepath.Join(out(), "t", "ro", "old"))
@@ -657,7 +627,7 @@ func TestWorktree(t *testing.T) {
 			RunSetup(t)
 			write(t, worktree(), "dist/all.txt", "x")
 
-			m, err := extractOutputs(context.Background(), io.Discard, worktree(), project(), "t", []string{"dist", "dist/all.txt"}, nil)
+			m, err := extractOutputs(context.Background(), io.Discard, st(), worktree(), project(), "t", []string{"dist", "dist/all.txt"})
 
 			require.NoError(t, err)
 			assert.Equal(t, []string{"dist/all.txt"}, slices.Sorted(maps.Keys(m.Entries)))
@@ -666,12 +636,30 @@ func TestWorktree(t *testing.T) {
 			assert.Equal(t, "x", string(got))
 		})
 
+		t.Run("the files in tj-out are the caller's own: 0755 when the owner can execute them, 0644 otherwise", func(t *testing.T) {
+			RunSetup(t)
+			write(t, worktree(), "run.sh", "#!/bin/sh\n")
+			write(t, worktree(), "notes.txt", "x")
+			require.NoError(t, os.Chmod(filepath.Join(worktree(), "run.sh"), 0o700))
+			require.NoError(t, os.Chmod(filepath.Join(worktree(), "notes.txt"), 0o600))
+
+			_, err := extractOutputs(context.Background(), io.Discard, st(), worktree(), project(), "t", []string{"run.sh", "notes.txt"})
+
+			require.NoError(t, err)
+			script, err := os.Stat(filepath.Join(out(), "t", "run.sh"))
+			require.NoError(t, err)
+			notes, err := os.Stat(filepath.Join(out(), "t", "notes.txt"))
+			require.NoError(t, err)
+			assert.Equal(t, fs.FileMode(0o755), script.Mode().Perm())
+			assert.Equal(t, fs.FileMode(0o644), notes.Mode().Perm())
+		})
+
 		t.Run("a failure to move the staging directory is an error", func(t *testing.T) {
 			RunSetup(t)
 			write(t, worktree(), "f", "x")
 			renameErrHook.WithError(errors.New("boom")).SetupInTest(t)
 
-			_, err := extractOutputs(context.Background(), io.Discard, worktree(), project(), "t", []string{"f"}, nil)
+			_, err := extractOutputs(context.Background(), io.Discard, st(), worktree(), project(), "t", []string{"f"})
 
 			require.Error(t, err)
 			assert.Contains(t, err.Error(), "boom")
@@ -683,7 +671,7 @@ func TestWorktree(t *testing.T) {
 			write(t, stagingOf(lockFile("t")), "junk", "left by a killed writer")
 			makeLockFile(t, "t") // its lock file, which nobody holds
 
-			m, err := extractOutputs(context.Background(), io.Discard, worktree(), project(), "t", []string{"f"}, nil)
+			m, err := extractOutputs(context.Background(), io.Discard, st(), worktree(), project(), "t", []string{"f"})
 
 			require.NoError(t, err)
 			assert.Len(t, m.Entries, 1)
@@ -698,7 +686,7 @@ func TestWorktree(t *testing.T) {
 			write(t, stagingOf(lockFile("t")), "ro/x", "x")
 			lock(t, filepath.Join(stagingOf(lockFile("t")), "ro"), 0o555)
 
-			_, err := extractOutputs(context.Background(), io.Discard, worktree(), project(), "t", []string{"f"}, nil)
+			_, err := extractOutputs(context.Background(), io.Discard, st(), worktree(), project(), "t", []string{"f"})
 
 			assertDenied(t, err, "ro")
 			assert.FileExists(t, filepath.Join(out(), "t", "old"))
@@ -709,7 +697,7 @@ func TestWorktree(t *testing.T) {
 			write(t, worktree(), "f", "x")
 			stagingMkdirErrHook.WithError(errors.New("boom")).SetupInTest(t)
 
-			_, err := extractOutputs(context.Background(), io.Discard, worktree(), project(), "t", []string{"f"}, nil)
+			_, err := extractOutputs(context.Background(), io.Discard, st(), worktree(), project(), "t", []string{"f"})
 
 			require.Error(t, err)
 			assert.Contains(t, err.Error(), "boom")
@@ -723,7 +711,7 @@ func TestWorktree(t *testing.T) {
 			ctx, cancel := context.WithCancel(context.Background())
 			cancel()
 
-			_, err := extractOutputs(ctx, io.Discard, worktree(), project(), "t", []string{"f"}, nil)
+			_, err := extractOutputs(ctx, io.Discard, st(), worktree(), project(), "t", []string{"f"})
 
 			require.ErrorIs(t, err, context.Canceled)
 			assert.FileExists(t, filepath.Join(out(), "t", "old"))
@@ -731,14 +719,31 @@ func TestWorktree(t *testing.T) {
 			assert.Empty(t, stagingLeftovers(t, project()))
 		})
 
-		t.Run("a context that is done once the outputs are collected stops before they replace the old ones", func(t *testing.T) {
+		t.Run("a context that is done once the outputs are kept stops before they replace the old ones", func(t *testing.T) {
 			RunSetup(t)
 			write(t, worktree(), "f", "new")
 			write(t, out(), "t/old", "old")
 			ctx, cancel := context.WithCancel(context.Background())
-			keep := func(string, manifest.Manifest) error { cancel(); return nil }
+			cancelling := cancelAfterPut{Store: st(), cancel: cancel}
 
-			_, err := extractOutputs(ctx, io.Discard, worktree(), project(), "t", []string{"f"}, keep)
+			_, err := extractOutputs(ctx, io.Discard, cancelling, worktree(), project(), "t", []string{"f"})
+
+			require.ErrorIs(t, err, context.Canceled)
+			assert.FileExists(t, filepath.Join(out(), "t", "old"))
+			assert.NoFileExists(t, filepath.Join(out(), "t", "f"))
+			assert.Empty(t, stagingLeftovers(t, project()))
+		})
+
+		t.Run("a context that is done once the staging directory is filled stops before it replaces the old outputs", func(t *testing.T) {
+			RunSetup(t)
+			write(t, out(), "t/old", "old")
+			ctx, cancel := context.WithCancel(context.Background())
+
+			err := withStaging(ctx, io.Discard, project(), "t", func(staging string) error {
+				write(t, staging, "f", "new")
+				cancel()
+				return nil
+			})
 
 			require.ErrorIs(t, err, context.Canceled)
 			assert.FileExists(t, filepath.Join(out(), "t", "old"))
@@ -768,7 +773,7 @@ func TestWorktree(t *testing.T) {
 
 			var stderr bytes.Buffer
 
-			_, err := extractOutputs(ctx, &stderr, worktree(), project(), "t", []string{"f"}, nil)
+			_, err := extractOutputs(ctx, &stderr, st(), worktree(), project(), "t", []string{"f"})
 
 			require.ErrorIs(t, err, context.DeadlineExceeded)
 			assert.Equal(t, "tj: target t: waiting for another tj to finish writing its outputs\n", stderr.String(), "said once")

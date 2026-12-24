@@ -471,7 +471,7 @@ func TestRun(t *testing.T) {
 
 		assert.Empty(t, stdout.String())
 		assert.Contains(t, stderr.String(), "target odd: cannot collect its outputs")
-		assert.Contains(t, stderr.String(), "cannot make the key of its outputs")
+		assert.Contains(t, stderr.String(), "cannot make the key of the manifest")
 	})
 
 	t.Run("list prints the targets in the order they run in and runs nothing", func(t *testing.T) {

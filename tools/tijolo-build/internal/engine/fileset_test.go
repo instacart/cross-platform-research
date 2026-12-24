@@ -164,6 +164,6 @@ func TestFileset(t *testing.T) {
 
 		require.Error(t, err)
 		assert.ErrorContains(t, err, "target f: cannot collect its files")
-		assert.ErrorContains(t, err, "input missing does not exist in the project")
+		assert.ErrorContains(t, err, "include entry missing does not exist in the project")
 	})
 }

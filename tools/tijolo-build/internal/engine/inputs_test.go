@@ -144,7 +144,7 @@ func TestAddInputs(t *testing.T) {
 		put(t, project(), "other/file.txt", "O", 0o644)
 		skip := func(path string) bool { return path == "src/drop.txt" || path == "src/dir" }
 
-		m, _, err := collect(files(), project(), []string{"src", "other"}, made(), skip)
+		m, _, err := collect(files(), project(), "input", []string{"src", "other"}, made(), skip)
 
 		require.NoError(t, err)
 		assert.Len(t, m.Entries, 2)
@@ -204,7 +204,7 @@ func TestAddInputs(t *testing.T) {
 
 		_, _, err := addInputs(files(), project(), []string{"a", ":gen"}, made())
 
-		assert.ErrorContains(t, err, "cannot make the key of its inputs")
+		assert.ErrorContains(t, err, "cannot make the key of the manifest")
 	})
 
 	t.Run("something that cannot be read is an error naming it", func(t *testing.T) {
@@ -254,7 +254,7 @@ func TestAddInputs(t *testing.T) {
 
 		_, _, err := addInputs(files(), project(), []string{`a\b`}, made())
 
-		assert.ErrorContains(t, err, "cannot make the key of its inputs")
+		assert.ErrorContains(t, err, "cannot make the key of the manifest")
 		assert.ErrorContains(t, err, "the path has a backslash")
 	})
 
@@ -265,7 +265,7 @@ func TestAddInputs(t *testing.T) {
 
 		_, _, err := addInputs(files(), project(), []string{"a.txt"}, made())
 
-		assert.ErrorContains(t, err, "cannot keep the manifest of its inputs")
+		assert.ErrorContains(t, err, "cannot keep the manifest")
 		assert.ErrorContains(t, err, "disk trouble")
 	})
 }

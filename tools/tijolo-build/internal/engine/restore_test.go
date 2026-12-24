@@ -97,7 +97,11 @@ func TestRestore(t *testing.T) {
 		dir := t.TempDir()
 		files, actions := store.NewFiles(filepath.Join(dir, "store")), actioncache.NewFiles(filepath.Join(dir, "actions"))
 		seed := newCache(files, actions, useActions)
-		require.NoError(t, seed.keepOutputs(src, m()))
+		_, kept, err := collect(files, src, "output", []string{"a.txt", "bin"}, nil, nil)
+		require.NoError(t, err)
+		want, err := m().Key()
+		require.NoError(t, err)
+		require.Equal(t, want, kept, "the manifest in the store is the one that is recorded")
 		require.NoError(t, seed.record(action(), m()))
 		return struct {
 			files   store.Store
