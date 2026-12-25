@@ -130,6 +130,7 @@ type kind struct {
 // kinds are the built-in kinds of target, by name.
 var kinds = map[string]kind{
 	"exec":    {newSpec: func() Spec { return &execSpec{} }, prepare: prepareExec, run: runExec},
+	"fetch":   {newSpec: func() Spec { return &fetchSpec{} }, prepare: prepareFetch, run: runFetch},
 	"fileset": {newSpec: func() Spec { return &filesetSpec{} }, prepare: prepareFileset, run: runFileset},
 }
 

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 
@@ -32,8 +33,9 @@ type File interface {
 	Truncate(size int64) error
 }
 
-// Get makes f hold the bytes of url, whose sha256 must be want, and fails when
-// what the server gives has another digest.
+// Get makes f hold the bytes of the address, whose sha256 must be want, and fails
+// when what the server gives has another digest. The messages of the errors have
+// the address without its password, if it has one.
 //
 // What f holds when Get starts is what an earlier try left, and is not trusted:
 //
@@ -50,7 +52,7 @@ type File interface {
 //
 // A try that stops in the middle (the connection drops, ctx is done) is an error
 // that leaves what was written in f, so that the next try can continue it.
-func Get(ctx context.Context, client *http.Client, url string, f File, want Digest) error {
+func Get(ctx context.Context, client *http.Client, address *url.URL, f File, want Digest) error {
 	sum, size, err := sumOf(f)
 	if err != nil {
 		return err
@@ -59,19 +61,19 @@ func Get(ctx context.Context, client *http.Client, url string, f File, want Dige
 		if sum == want {
 			return nil
 		}
-		done, err := resume(ctx, client, url, f, size, want)
+		done, err := resume(ctx, client, address, f, size, want)
 		if done || err != nil {
 			return err
 		}
 	}
-	if _, err := fetch(ctx, client, url, f, 0); err != nil {
+	if _, err := fetch(ctx, client, address, f, 0); err != nil {
 		return err
 	}
 	if sum, _, err = sumOf(f); err != nil {
 		return err
 	}
 	if sum != want {
-		return mismatch(url, sum, want)
+		return mismatch(address, sum, want)
 	}
 	return nil
 }
@@ -80,8 +82,8 @@ func Get(ctx context.Context, client *http.Client, url string, f File, want Dige
 // holds, and says whether f has the digest now. A server that does not give the
 // range is not an error: the caller downloads the whole body next. A whole body with
 // a wrong digest is an error, as another try would give the same body.
-func resume(ctx context.Context, client *http.Client, url string, f File, size int64, want Digest) (bool, error) {
-	fromStart, err := fetch(ctx, client, url, f, size)
+func resume(ctx context.Context, client *http.Client, address *url.URL, f File, size int64, want Digest) (bool, error) {
+	fromStart, err := fetch(ctx, client, address, f, size)
 	if errors.Is(err, errRangeRejected) {
 		return false, nil
 	}
@@ -96,14 +98,14 @@ func resume(ctx context.Context, client *http.Client, url string, f File, size i
 		return true, nil
 	}
 	if fromStart {
-		return false, mismatch(url, sum, want)
+		return false, mismatch(address, sum, want)
 	}
 	return false, nil
 }
 
 // mismatch is the error of a body that has another digest than the declared one.
-func mismatch(url string, got, want Digest) error {
-	return merrors.Errorf("%s has the sha256 %s, and the declared one is %s", url, got, want)
+func mismatch(address *url.URL, got, want Digest) error {
+	return merrors.Errorf("%s has the sha256 %s, and the declared one is %s", address.Redacted(), got, want)
 }
 
 // sumOf is the sha256 and the size of what f holds.
@@ -121,7 +123,7 @@ func sumOf(f File) (Digest, int64, error) {
 	return d, n, nil
 }
 
-// fetch writes the body of url to f from the byte offset on, which is the size of
+// fetch writes the body of the address to f from the byte offset on, which is the size of
 // f (or 0). f is cut to offset before the body is written, so what comes after
 // offset is the body and nothing else: with a range that is the size of f already
 // (nothing is cut), and with a body that comes from the start (the server did not
@@ -129,17 +131,14 @@ func sumOf(f File) (Digest, int64, error) {
 // An answer that gives no body to write (a 416) leaves f as it is. The result is
 // whether the body came from the start of the resource. A range that the server did
 // not give is an error that matches errRangeRejected.
-func fetch(ctx context.Context, client *http.Client, url string, f File, offset int64) (bool, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
-	if err != nil {
-		return false, merrors.Wrap(err, merrors.WithMessagef("cannot ask for %s", url))
-	}
+func fetch(ctx context.Context, client *http.Client, address *url.URL, f File, offset int64) (bool, error) {
+	req := (&http.Request{Method: http.MethodGet, URL: address, Header: http.Header{}}).WithContext(ctx)
 	if offset > 0 {
 		req.Header.Set("Range", fmt.Sprintf("bytes=%d-", offset))
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return false, merrors.Wrap(err, merrors.WithMessagef("cannot get %s", url))
+		return false, merrors.Wrap(err, merrors.WithMessagef("cannot get %s", address.Redacted()))
 	}
 	defer resp.Body.Close()
 	switch {
@@ -149,14 +148,14 @@ func fetch(ctx context.Context, client *http.Client, url string, f File, offset 
 		return false, nil
 	case resp.StatusCode == http.StatusPartialContent && offset > 0:
 		if start, ok := rangeStart(resp.Header.Get("Content-Range")); !ok || start != offset {
-			return false, merrors.Wrap(errRangeRejected, merrors.WithMessagef("%s answered %q to a request for bytes from %d", url, resp.Header.Get("Content-Range"), offset))
+			return false, merrors.Wrap(errRangeRejected, merrors.WithMessagef("%s answered %q to a request for bytes from %d", address.Redacted(), resp.Header.Get("Content-Range"), offset))
 		}
 	case resp.StatusCode == http.StatusOK:
 		offset = 0
 	case offset > 0:
-		return false, merrors.Wrap(errRangeRejected, merrors.WithMessagef("%s answered %s to a request for bytes from %d", url, resp.Status, offset))
+		return false, merrors.Wrap(errRangeRejected, merrors.WithMessagef("%s answered %s to a request for bytes from %d", address.Redacted(), resp.Status, offset))
 	default:
-		return false, merrors.Errorf("%s answered %s", url, resp.Status)
+		return false, merrors.Errorf("%s answered %s", address.Redacted(), resp.Status)
 	}
 	if err := f.Truncate(offset); err != nil {
 		return false, merrors.Wrap(err, merrors.WithMessage("cannot cut the file to where the body goes"))
@@ -165,7 +164,7 @@ func fetch(ctx context.Context, client *http.Client, url string, f File, offset 
 		return false, merrors.Wrap(err, merrors.WithMessage("cannot go to where the body goes in the file"))
 	}
 	if _, err := io.Copy(f, resp.Body); err != nil {
-		return false, merrors.Wrap(err, merrors.WithMessagef("cannot copy the body of %s", url))
+		return false, merrors.Wrap(err, merrors.WithMessagef("cannot copy the body of %s", address.Redacted()))
 	}
 	return offset == 0, nil
 }

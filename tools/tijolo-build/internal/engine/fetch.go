@@ -1,15 +1,26 @@
 package engine
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"fmt"
+	"io"
+	"net/http"
 	"net/url"
+	"os"
+	"path/filepath"
+	"time"
 
 	"github.com/instacart/go-merrors/merrors"
 
 	"github.com/instacart/cross-platform-research/tools/tijolo-build/internal/actioncache"
 	"github.com/instacart/cross-platform-research/tools/tijolo-build/internal/actionkey"
 	"github.com/instacart/cross-platform-research/tools/tijolo-build/internal/download"
+	"github.com/instacart/cross-platform-research/tools/tijolo-build/internal/key"
+	"github.com/instacart/cross-platform-research/tools/tijolo-build/internal/manifest"
+	"github.com/instacart/cross-platform-research/tools/tijolo-build/internal/store"
+	"github.com/instacart/cross-platform-research/tools/tijolo-build/internal/tmputil"
 )
 
 // fetchSpec is a target that downloads a file: the bytes of URL, which must have
@@ -28,10 +39,11 @@ type fetchSpec struct {
 	// Executable is whether the file is an executable.
 	Executable bool `yaml:"executable"`
 
-	// digest is SHA256 as bytes, and action is the key of the action of the fetch:
-	// both are made when the target is prepared.
-	digest download.Digest
-	action actioncache.ActionKey
+	// address is URL as parsed, digest is SHA256 as bytes, and action is the key of
+	// the action of the fetch: all three are made when the target is prepared.
+	address *url.URL
+	digest  download.Digest
+	action  actioncache.ActionKey
 }
 
 // fetchPathRules are the rules for the path of a fetch target.
@@ -51,6 +63,7 @@ func prepareFetch(t Target) error {
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 		return merrors.Errorf("%s: target %s: url %q must be an http or https address", configFile, t.Name, spec.URL)
 	}
+	spec.address = u
 	if spec.SHA256 == "" {
 		return merrors.Errorf("%s: target %s is of kind fetch and needs sha256", configFile, t.Name)
 	}
@@ -69,4 +82,98 @@ func prepareFetch(t Target) error {
 	}
 	spec.action = action
 	return nil
+}
+
+// downloadPoll is how often a fetch that waits for the lock of its download tries
+// again.
+const downloadPoll = 100 * time.Millisecond
+
+// runFetch makes the manifest of the file that a fetch target downloads. The
+// action of the fetch is answered by the cache when it was fetched before,
+// whatever the URL was. Otherwise the bytes are downloaded into a directory named
+// after the action, under a lock that makes the tj processes that need the same
+// file take turns: the one that comes second finds the file in the cache. A
+// download that is cut off stays in that directory, to be continued by the next
+// run, and is gone when the file is in the store.
+func runFetch(ctx context.Context, o Options, rd *runDir, t Target) (manifest.Manifest, error) {
+	spec := t.Spec.(*fetchSpec)
+	action := spec.action
+	// Looked at first without the lock: a file that is there is not worth waiting
+	// for a lock. A failure is not reported here, the look up under the lock does.
+	if m, _, hit, err := rd.cache.lookup(action); err == nil && hit {
+		rd.restored.Add(1)
+		return m, nil
+	}
+	var m manifest.Manifest
+	err := tmputil.WriteNamed(ctx, rd.cache.downloads, action.String(), downloadPoll,
+		func() {
+			fmt.Fprintf(o.Stderr, "tj: target %s: waiting for another tj to finish downloading the same file\n", t.Name)
+		},
+		func(io.Writer) error { return nil },
+		func(lockFile string) error {
+			// Looked up again with the lock held: a tj that had the lock before us
+			// has recorded the file by now.
+			var hit bool
+			var err error
+			if m, _, hit, err = rd.cache.lookup(action); err != nil {
+				return merrors.Wrap(err, merrors.WithMessagef("target %s: cannot look up its action", t.Name))
+			}
+			if hit {
+				rd.restored.Add(1)
+				return nil
+			}
+			rd.ran.Add(1)
+			m, err = fetchFile(ctx, o.Stderr, t.Name, rd.cache, spec, action, stagingOf(lockFile))
+			return merrors.Wrap(err, merrors.WithMessagef("target %s", t.Name))
+		})
+	if err != nil {
+		return manifest.Manifest{}, err
+	}
+	return m, nil
+}
+
+// fetchFile downloads the file of spec into the directory dir (which a download
+// that was cut off may have started), puts it in the store, records the action, and
+// removes dir. The file is an executable when the spec says so, as its mode is part
+// of its key.
+func fetchFile(ctx context.Context, stderr io.Writer, target string, c *cache, spec *fetchSpec, action actioncache.ActionKey, dir string) (manifest.Manifest, error) {
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return manifest.Manifest{}, merrors.Wrap(err)
+	}
+	// The mode is the one of the file in the store, and a download that a cut off
+	// run left has the mode that the same spec gave it.
+	mode := os.FileMode(0o644)
+	if spec.Executable {
+		mode = 0o755
+	}
+	path := filepath.Join(dir, "download")
+	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, mode)
+	if err != nil {
+		return manifest.Manifest{}, merrors.Wrap(err)
+	}
+	// Said before the download starts, so that a long one is not taken for a hang.
+	// The password of the address, if it has one, is not written.
+	fmt.Fprintf(stderr, "tj: target %s: downloading %s\n", target, spec.address.Redacted())
+	err = download.Get(ctx, http.DefaultClient, spec.address, f, spec.digest)
+	if closeErr := f.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		return manifest.Manifest{}, merrors.Wrap(err, merrors.WithMessagef("cannot download %s", spec.address.Redacted()))
+	}
+	k, err := store.AddFile(c.store, path)
+	if err != nil {
+		return manifest.Manifest{}, merrors.Wrap(err)
+	}
+	m := manifest.Manifest{Entries: map[string]key.Key{spec.Path: k}}
+	if _, err := keepManifest(c.store, m); err != nil {
+		return manifest.Manifest{}, err
+	}
+	if err := c.record(action, m); err != nil {
+		return manifest.Manifest{}, merrors.Wrap(err, merrors.WithMessage("cannot record its action"))
+	}
+	// The file is in the store: what is left of the download is only in the way, and
+	// the cleanup of the downloads directory removes it if this fails.
+	_ = os.RemoveAll(dir)
+	return m, nil
 }

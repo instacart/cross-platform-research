@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -113,6 +114,21 @@ func TestConfig(t *testing.T) {
 		assert.Equal(t, []string{"cmd", "go.mod"}, spec.outputs(), "what a fileset produces is the paths it names")
 	})
 
+	t.Run("reads a fetch, and a target that uses it comes after it", func(t *testing.T) {
+		RunSetup(t)
+		write(t, "targets:\n  - {name: use, kind: exec, command: x, inputs: [':go']}\n  - {name: go, kind: fetch, url: 'https://example.com/go', sha256: '"+strings.Repeat("ab", 32)+"', path: bin/go, executable: true}\n")
+
+		cfg, err := loadConfig(dir())
+
+		require.NoError(t, err)
+		require.Len(t, cfg.Targets, 2)
+		assert.Equal(t, "go", cfg.Targets[0].Name)
+		spec := cfg.Targets[0].Spec.(*fetchSpec)
+		assert.Equal(t, "https://example.com/go", spec.URL)
+		assert.True(t, spec.Executable)
+		assert.Equal(t, []string{"bin/go"}, spec.outputs(), "what a fetch produces is its file")
+	})
+
 	t.Run("an exclude entry may be inside another one, or under tj-out", func(t *testing.T) {
 		RunSetup(t)
 		write(t, "targets:\n  - {name: src, kind: fileset, include: [cmd], exclude: [cmd/a, cmd/a/b, tj-out/x]}\n")
@@ -200,8 +216,8 @@ func TestConfig(t *testing.T) {
 			"name with non-ascii":               {"targets:\n  - {name: caf\u00e9, kind: exec, command: x}\n", "is not a valid target name"},
 			"name starting with a -":            {"targets:\n  - {name: '-x', kind: exec, command: x}\n", `"-x" is not a valid target name`},
 			"duplicate name":                    {"targets:\n  - {name: a, kind: exec, command: x}\n  - {name: a, kind: exec, command: y}\n", "target a is defined twice"},
-			"no kind":                           {"targets:\n  - {name: a, command: x}\n", "target a has no kind (known kinds: exec, fileset)"},
-			"unknown kind":                      {"targets:\n  - {name: a, kind: bogus}\n", `target a has unknown kind "bogus" (known kinds: exec, fileset)`},
+			"no kind":                           {"targets:\n  - {name: a, command: x}\n", "target a has no kind (known kinds: exec, fetch, fileset)"},
+			"unknown kind":                      {"targets:\n  - {name: a, kind: bogus}\n", `target a has unknown kind "bogus" (known kinds: exec, fetch, fileset)`},
 			"input escaping the project":        {"targets:\n  - {name: a, kind: exec, command: x, inputs: ['../x']}\n", `inputs entry "../x" must be a relative path inside the project`},
 			"absolute input":                    {"targets:\n  - {name: a, kind: exec, command: x, inputs: [/etc/passwd]}\n", `inputs entry "/etc/passwd" must be a relative path`},
 			"the project directory itself":      {"targets:\n  - {name: a, kind: exec, command: x, inputs: ['.']}\n", `inputs entry "." must be a relative path`},

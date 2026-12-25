@@ -151,11 +151,38 @@ leaves out the files its entries match, and a directory that an entry matches is
 takes away from what `include` names, so an `exclude` that takes all of it leaves an empty set, and
 it is not an error.
 
+A `fetch` target downloads a file: the bytes of `url` (`http` or `https`) must have the `sha256`
+(64 hexadecimal digits), and they are kept as the file `path`, an executable when `executable` is
+true. The targets that list it as `:name` among their inputs get the file at that path, and nothing
+is copied to `tj-out`. What was fetched is known by the digest, the path and the executable bit, not
+by the URL: a run that has the file already downloads nothing, whichever URL the target has now. A
+download that was cut off is continued by the next run (with a range request, when the server gives
+ranges), and a body with another digest is an error. `tj` says on standard error when it downloads
+(`tj: target protoc: downloading https://...`), and an address never has its password in what `tj`
+writes. Two `tj` processes that need the same file take turns, so that the second one finds it:
+
+```yaml
+targets:
+  - name: protoc
+    kind: fetch
+    url: https://example.com/protoc-25.1
+    sha256: 9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08
+    path: bin/protoc
+    executable: true
+  - name: gen
+    kind: exec
+    inputs: [":protoc", api.proto]
+    command: bin/protoc --version > version.txt
+    outputs: [version.txt]
+```
+
 The file is checked strictly, and a mistake is reported where it is: syntax errors and unknown fields with their line, the other checks with the name of the target (or its position in the list):
 
 - unknown fields (at the top level and in a target), a missing or unknown `kind` (the
   message lists the known kinds), an `exec` target without a `command`, a `fileset` target
-  without `include` and an `include` or `exclude` entry that is not a valid pattern are errors;
+  without `include`, a `fetch` target without an `http` or `https` `url`, a `sha256` of 64
+  hexadecimal digits, or a `path`, and an `include` or `exclude` entry that is not a valid pattern
+  are errors;
 - a target needs a `name` made of letters, digits, `-` and `_` (not starting with `-`), which cannot be used twice;
 - the file holds a single YAML document.
 

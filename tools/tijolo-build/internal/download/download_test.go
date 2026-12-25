@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"strings"
 	"sync"
@@ -32,6 +33,14 @@ type server struct {
 	*httptest.Server
 	mu     sync.Mutex
 	ranges []string
+}
+
+// addr is the address s as a URL.
+func addr(t *testing.T, s string) *url.URL {
+	t.Helper()
+	u, err := url.Parse(s)
+	require.NoError(t, err)
+	return u
 }
 
 // serve starts a server that answers with handler (the one that serves body, with
@@ -120,7 +129,7 @@ func TestDownload(t *testing.T) {
 			s := serve(t, nil)
 			f := fileWith(t, "")
 
-			err := Get(ctx, s.Client(), s.URL, f, want)
+			err := Get(ctx, s.Client(), addr(t, s.URL), f, want)
 
 			require.NoError(t, err)
 			assert.Equal(t, body, held(t, f))
@@ -131,7 +140,7 @@ func TestDownload(t *testing.T) {
 			s := serve(t, nil)
 			f := fileWith(t, body)
 
-			err := Get(ctx, s.Client(), s.URL, f, want)
+			err := Get(ctx, s.Client(), addr(t, s.URL), f, want)
 
 			require.NoError(t, err)
 			assert.Empty(t, s.asked())
@@ -141,7 +150,7 @@ func TestDownload(t *testing.T) {
 			s := serve(t, nil)
 			f := fileWith(t, body[:1500])
 
-			err := Get(ctx, s.Client(), s.URL, f, want)
+			err := Get(ctx, s.Client(), addr(t, s.URL), f, want)
 
 			require.NoError(t, err)
 			assert.Equal(t, body, held(t, f))
@@ -152,7 +161,7 @@ func TestDownload(t *testing.T) {
 			s := serve(t, nil)
 			f := fileWith(t, strings.Repeat("x", 1500))
 
-			err := Get(ctx, s.Client(), s.URL, f, want)
+			err := Get(ctx, s.Client(), addr(t, s.URL), f, want)
 
 			require.NoError(t, err)
 			assert.Equal(t, body, held(t, f))
@@ -163,7 +172,7 @@ func TestDownload(t *testing.T) {
 			s := serve(t, func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, body) })
 			f := fileWith(t, body[:1500])
 
-			err := Get(ctx, s.Client(), s.URL, f, want)
+			err := Get(ctx, s.Client(), addr(t, s.URL), f, want)
 
 			require.NoError(t, err)
 			assert.Equal(t, body, held(t, f))
@@ -174,7 +183,7 @@ func TestDownload(t *testing.T) {
 			s := serve(t, nil)
 			f := fileWith(t, body+"more")
 
-			err := Get(ctx, s.Client(), s.URL, f, want)
+			err := Get(ctx, s.Client(), addr(t, s.URL), f, want)
 
 			require.NoError(t, err)
 			assert.Equal(t, body, held(t, f))
@@ -185,7 +194,7 @@ func TestDownload(t *testing.T) {
 			s := serve(t, func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, "not what was declared") })
 			f := fileWith(t, body[:100])
 
-			err := Get(ctx, s.Client(), s.URL, f, want)
+			err := Get(ctx, s.Client(), addr(t, s.URL), f, want)
 
 			require.Error(t, err)
 			assert.ErrorContains(t, err, "the declared one is "+want.String())
@@ -197,7 +206,7 @@ func TestDownload(t *testing.T) {
 			f := fileWith(t, "")
 			other := digestOf("something else")
 
-			err := Get(ctx, s.Client(), s.URL, f, other)
+			err := Get(ctx, s.Client(), addr(t, s.URL), f, other)
 
 			require.Error(t, err)
 			assert.ErrorContains(t, err, "has the sha256 "+want.String())
@@ -218,13 +227,13 @@ func TestDownload(t *testing.T) {
 			})
 			f := fileWith(t, "")
 
-			err := Get(ctx, s.Client(), s.URL, f, want)
+			err := Get(ctx, s.Client(), addr(t, s.URL), f, want)
 			require.Error(t, err)
 			assert.ErrorContains(t, err, "cannot copy the body")
 			assert.Equal(t, body[:700], held(t, f))
 
 			broken.Store(false)
-			require.NoError(t, Get(ctx, s.Client(), s.URL, f, want))
+			require.NoError(t, Get(ctx, s.Client(), addr(t, s.URL), f, want))
 			assert.Equal(t, body, held(t, f))
 			assert.Equal(t, []string{"", "bytes=700-"}, s.asked())
 		})
@@ -234,7 +243,7 @@ func TestDownload(t *testing.T) {
 
 			for name, content := range map[string]string{"an empty file": "", "a part": body[:100]} {
 				t.Run(name, func(t *testing.T) {
-					err := Get(ctx, s.Client(), s.URL, fileWith(t, content), want)
+					err := Get(ctx, s.Client(), addr(t, s.URL), fileWith(t, content), want)
 
 					require.Error(t, err)
 					assert.ErrorContains(t, err, "answered 404 Not Found")
@@ -255,7 +264,7 @@ func TestDownload(t *testing.T) {
 					})
 					f := fileWith(t, body[:100])
 
-					err := Get(ctx, s.Client(), s.URL, f, want)
+					err := Get(ctx, s.Client(), addr(t, s.URL), f, want)
 
 					require.NoError(t, err)
 					assert.Equal(t, body, held(t, f))
@@ -276,7 +285,7 @@ func TestDownload(t *testing.T) {
 					})
 					f := fileWith(t, body[:100])
 
-					err := Get(ctx, s.Client(), s.URL, f, want)
+					err := Get(ctx, s.Client(), addr(t, s.URL), f, want)
 
 					require.NoError(t, err)
 					assert.Equal(t, body, held(t, f))
@@ -288,7 +297,7 @@ func TestDownload(t *testing.T) {
 		t.Run("a server that rejects the range and the whole body is an error", func(t *testing.T) {
 			s := serve(t, func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusForbidden) })
 
-			err := Get(ctx, s.Client(), s.URL, fileWith(t, body[:100]), want)
+			err := Get(ctx, s.Client(), addr(t, s.URL), fileWith(t, body[:100]), want)
 
 			require.Error(t, err)
 			assert.ErrorContains(t, err, "answered 403 Forbidden")
@@ -298,7 +307,7 @@ func TestDownload(t *testing.T) {
 		t.Run("a partial answer to a request for the whole body is an error", func(t *testing.T) {
 			s := serve(t, func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusPartialContent) })
 
-			err := Get(ctx, s.Client(), s.URL, fileWith(t, ""), want)
+			err := Get(ctx, s.Client(), addr(t, s.URL), fileWith(t, ""), want)
 
 			require.Error(t, err)
 			assert.ErrorContains(t, err, "answered 206 Partial Content")
@@ -309,18 +318,23 @@ func TestDownload(t *testing.T) {
 			done, cancel := context.WithCancel(ctx)
 			cancel()
 
-			err := Get(done, s.Client(), s.URL, fileWith(t, ""), want)
+			err := Get(done, s.Client(), addr(t, s.URL), fileWith(t, ""), want)
 
 			require.Error(t, err)
 			assert.ErrorIs(t, err, context.Canceled)
 			assert.ErrorContains(t, err, "cannot get")
 		})
 
-		t.Run("a URL that cannot be asked for is an error", func(t *testing.T) {
-			err := Get(ctx, http.DefaultClient, "http://bad host\x7f/", fileWith(t, ""), want)
+		t.Run("the messages of the errors do not have the password of the address", func(t *testing.T) {
+			s := serve(t, func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusForbidden) })
+			withPassword := addr(t, s.URL)
+			withPassword.User = url.UserPassword("user", "secret")
+
+			err := Get(ctx, s.Client(), withPassword, fileWith(t, ""), want)
 
 			require.Error(t, err)
-			assert.ErrorContains(t, err, "cannot ask for")
+			assert.ErrorContains(t, err, "xxxxx@")
+			assert.NotContains(t, err.Error(), "secret")
 		})
 
 		t.Run("a file that fails is an error that says which step", func(t *testing.T) {
@@ -338,7 +352,7 @@ func TestDownload(t *testing.T) {
 				t.Run(name, func(t *testing.T) {
 					s := serve(t, nil)
 
-					err := Get(ctx, s.Client(), s.URL, c.f(fileWith(t, c.content)), want)
+					err := Get(ctx, s.Client(), addr(t, s.URL), c.f(fileWith(t, c.content)), want)
 
 					require.Error(t, err)
 					assert.ErrorContains(t, err, c.step)
