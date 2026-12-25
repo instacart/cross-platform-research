@@ -59,7 +59,7 @@ func TestFetch(t *testing.T) {
 			_, err := Fetch{SHA256: base.SHA256}.Key()
 
 			require.Error(t, err)
-			assert.ErrorContains(t, err, "needs the path to keep the file under")
+			assert.ErrorContains(t, err, "needs the path to keep it under")
 		})
 
 		t.Run("a path or an executable bit with a format is an error", func(t *testing.T) {

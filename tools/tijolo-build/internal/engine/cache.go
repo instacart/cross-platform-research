@@ -46,6 +46,9 @@ type cache struct {
 	actions actioncache.ActionCache
 	// mode says what is done with the actions (see actionMode).
 	mode actionMode
+	// downloads is the directory where the downloads of the fetch targets are
+	// made.
+	downloads string
 }
 
 // newCache is the cache that keeps the blobs in s and the actions in a, and does
@@ -54,22 +57,30 @@ func newCache(s store.Store, a actioncache.ActionCache, mode actionMode) *cache 
 	return &cache{store: s, actions: a, mode: mode}
 }
 
-// cacheOf is the cache the options ask for: the one made of o.Store and
-// o.Actions when they are given, or else the one in o.CacheDir (see openCache).
-// Giving neither, giving both ways, or giving only one of o.Store and o.Actions,
-// is an error: a cache is required.
+// cacheOf is the cache the options ask for: the one made of o.Store, o.Actions and
+// o.DownloadsDir when they are given, or else the one in o.CacheDir (see
+// openCache). Giving neither, giving both ways, or giving only some of o.Store,
+// o.Actions and o.DownloadsDir, is an error: a cache is required.
 func cacheOf(o Options, mode actionMode, now time.Time) (*cache, error) {
-	if (o.Store == nil) != (o.Actions == nil) {
-		return nil, merrors.Errorf("Options.Store and Options.Actions go together: give both or neither")
-	}
-	if o.Store != nil {
-		if o.CacheDir != "" {
-			return nil, merrors.Errorf("Options.CacheDir cannot be given with Options.Store and Options.Actions")
+	given := 0
+	for _, has := range []bool{o.Store != nil, o.Actions != nil, o.DownloadsDir != ""} {
+		if has {
+			given++
 		}
-		return newCache(o.Store, o.Actions, mode), nil
+	}
+	if given != 0 && given != 3 {
+		return nil, merrors.Errorf("Options.Store, Options.Actions and Options.DownloadsDir go together: give all three or none")
+	}
+	if given == 3 {
+		if o.CacheDir != "" {
+			return nil, merrors.Errorf("Options.CacheDir cannot be given with Options.Store, Options.Actions and Options.DownloadsDir")
+		}
+		c := newCache(o.Store, o.Actions, mode)
+		c.downloads = o.DownloadsDir
+		return c, nil
 	}
 	if o.CacheDir == "" {
-		return nil, merrors.Errorf("a cache is required: give Options.CacheDir, or Options.Store and Options.Actions")
+		return nil, merrors.Errorf("a cache is required: give Options.CacheDir, or Options.Store, Options.Actions and Options.DownloadsDir")
 	}
 	return openCache(o.CacheDir, mode, o.Stderr, now), nil
 }
@@ -87,7 +98,9 @@ func openCache(dir string, mode actionMode, stderr io.Writer, now time.Time) *ca
 			fmt.Fprintf(stderr, "tj: cannot clean up %s: %v\n", tmp, err)
 		}
 	}
-	return newCache(files, actions, mode)
+	c := newCache(files, actions, mode)
+	c.downloads = filepath.Join(dir, "downloads")
+	return c
 }
 
 // record remembers that the action a produced the outputs m. The outputs must be

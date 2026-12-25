@@ -40,7 +40,7 @@ func (f Fetch) Key() (actioncache.ActionKey, error) {
 		return actioncache.ActionKey{}, merrors.Errorf("a fetch with the format %q has no path and no executable bit of its own", f.Format)
 	}
 	if f.Format == "" && f.Path == "" {
-		return actioncache.ActionKey{}, merrors.Errorf("a fetch with no format needs the path to keep the file under")
+		return actioncache.ActionKey{}, merrors.Errorf("a download kept as one file needs the path to keep it under")
 	}
 	w := newWriter(fetchMarker)
 	w.field(string(f.SHA256[:]))

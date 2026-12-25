@@ -108,16 +108,26 @@ func collect(s store.Store, projectDir, noun string, inputs []string, made map[s
 		}
 	}
 	m := manifest.Manifest{Entries: entries}
+	k, err := keepManifest(s, m)
+	if err != nil {
+		return manifest.Manifest{}, key.Key{}, err
+	}
+	return m, k, nil
+}
+
+// keepManifest puts the manifest m in the store and returns its key, so that a
+// record of an action can name it.
+func keepManifest(s store.Store, m manifest.Manifest) (key.Key, error) {
 	k, err := m.Key()
 	var data []byte
 	if err == nil {
 		data, err = m.Encode()
 	}
 	if err != nil {
-		return manifest.Manifest{}, key.Key{}, merrors.Wrap(err, merrors.WithMessage("cannot make the key of the manifest"))
+		return key.Key{}, merrors.Wrap(err, merrors.WithMessage("cannot make the key of the manifest"))
 	}
 	if err := s.Put(k, bytes.NewReader(data)); err != nil {
-		return manifest.Manifest{}, key.Key{}, merrors.Wrap(err, merrors.WithMessage("cannot keep the manifest"))
+		return key.Key{}, merrors.Wrap(err, merrors.WithMessage("cannot keep the manifest"))
 	}
-	return m, k, nil
+	return k, nil
 }

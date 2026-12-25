@@ -34,10 +34,13 @@ type Options struct {
 	CacheDir string
 	// Store and Actions are a cache that the caller made, in place of CacheDir: the
 	// blobs of the outputs are kept in Store, and the action of each target is
-	// recorded in Actions. They go together, and are not given with CacheDir.
-	// A cache is required: give CacheDir, or Store and Actions.
-	Store   store.Store
-	Actions actioncache.ActionCache
+	// recorded in Actions. DownloadsDir is where the fetch targets make their
+	// downloads (a cache in CacheDir has its own). The three go together, and are
+	// not given with CacheDir. A cache is required: give CacheDir, or Store,
+	// Actions and DownloadsDir.
+	Store        store.Store
+	Actions      actioncache.ActionCache
+	DownloadsDir string
 	// Env is the environment that the env lists of the targets take their
 	// values from. A nil Env means an empty one: nothing is inherited from the
 	// process.

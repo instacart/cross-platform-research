@@ -104,7 +104,7 @@ func TestExec(t *testing.T) {
 		writeProject(t, "a", "hello")
 		s, actions := fakes(t)
 
-		m, err := inRunDirKey(context.Background(), Options{Dir: dir(), TempDir: tempDir(), Store: s, Actions: actions, Env: env, Stdout: &stdout, Stderr: &stderr},
+		m, err := inRunDirKey(context.Background(), Options{Dir: dir(), TempDir: tempDir(), DownloadsDir: filepath.Join(tempDir(), "downloads"), Store: s, Actions: actions, Env: env, Stdout: &stdout, Stderr: &stderr},
 			Target{Name: "t", Kind: "exec", Spec: &execSpec{Base: Base{Name: "t", Kind: "exec"}, Inputs: []string{"a"}, Command: "cp a b", Outputs: []string{"b"}}})
 
 		require.NoError(t, err)
@@ -124,7 +124,7 @@ func TestExec(t *testing.T) {
 		s, actions := fakes(t)
 		runWith := func(command string) {
 			t.Helper()
-			_, err := inRunDirKey(context.Background(), Options{Dir: dir(), TempDir: tempDir(), Store: s, Actions: actions, Env: env, Stdout: &stdout, Stderr: &stderr},
+			_, err := inRunDirKey(context.Background(), Options{Dir: dir(), TempDir: tempDir(), DownloadsDir: filepath.Join(tempDir(), "downloads"), Store: s, Actions: actions, Env: env, Stdout: &stdout, Stderr: &stderr},
 				Target{Name: "t", Kind: "exec", Spec: &execSpec{Base: Base{Name: "t", Kind: "exec"}, Inputs: []string{"a"}, Command: command, Outputs: []string{"b"}, Env: listed}})
 			require.NoError(t, err)
 		}
@@ -150,7 +150,7 @@ func TestExec(t *testing.T) {
 		writeProject(t, "a", "hello")
 		s, actions := fakes(t)
 
-		err := inRunDir(context.Background(), Options{Dir: dir(), TempDir: tempDir(), Store: s, Actions: unwritableActions{actions}, Env: env, Stdout: &stdout, Stderr: &stderr},
+		err := inRunDir(context.Background(), Options{Dir: dir(), TempDir: tempDir(), DownloadsDir: filepath.Join(tempDir(), "downloads"), Store: s, Actions: unwritableActions{actions}, Env: env, Stdout: &stdout, Stderr: &stderr},
 			Target{Name: "t", Kind: "exec", Spec: &execSpec{Base: Base{Name: "t", Kind: "exec"}, Inputs: []string{"a"}, Command: "cp a b", Outputs: []string{"b"}}})
 
 		require.Error(t, err)
@@ -175,7 +175,7 @@ func TestExec(t *testing.T) {
 		return len(parts) - 1
 	}
 	runCached := func(s store.Store, actions actioncache.ActionCache, command string, outputs []string) (manifest.Manifest, error) {
-		return inRunDirKey(context.Background(), Options{Dir: dir(), TempDir: tempDir(), Store: s, Actions: actions, Env: env, Stdout: &stdout, Stderr: &stderr},
+		return inRunDirKey(context.Background(), Options{Dir: dir(), TempDir: tempDir(), DownloadsDir: filepath.Join(tempDir(), "downloads"), Store: s, Actions: actions, Env: env, Stdout: &stdout, Stderr: &stderr},
 			Target{Name: "t", Kind: "exec", Spec: &execSpec{Base: Base{Name: "t", Kind: "exec"}, Inputs: []string{"a"}, Command: "echo x >> " + count() + "; " + command, Outputs: outputs, Env: listed}})
 	}
 	cached := func(t *testing.T, s store.Store, actions actioncache.ActionCache, command string, outputs []string) manifest.Manifest {
@@ -533,7 +533,7 @@ func TestExec(t *testing.T) {
 
 		// The context is cancelled when the action is looked up, after the worktree
 		// is made: the command is never started.
-		err := inRunDir(ctx, Options{Dir: dir(), TempDir: tempDir(), Store: s, Actions: cancelOnGet{actions, cancel}, Env: env, Stdout: &stdout, Stderr: &stderr},
+		err := inRunDir(ctx, Options{Dir: dir(), TempDir: tempDir(), DownloadsDir: filepath.Join(tempDir(), "downloads"), Store: s, Actions: cancelOnGet{actions, cancel}, Env: env, Stdout: &stdout, Stderr: &stderr},
 			Target{Name: "t", Kind: "exec", Spec: &execSpec{Command: "true"}})
 
 		require.Error(t, err)

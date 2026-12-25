@@ -284,7 +284,7 @@ func TestRun(t *testing.T) {
 		write(t, "tijolo-build.yml", "targets:\n  - {name: app, kind: exec, inputs: [a], command: \"echo x >> "+counter+"; cp a b\", outputs: [b]}\n")
 		s, actions := fakes(t)
 		build := func(extra ...string) Result {
-			return Run(context.Background(), Options{Dir: dir(), Args: append([]string{"build"}, extra...), TempDir: tempDir(), Store: s, Actions: actions, Env: env, Stdout: &stdout, Stderr: &stderr})
+			return Run(context.Background(), Options{Dir: dir(), Args: append([]string{"build"}, extra...), TempDir: tempDir(), DownloadsDir: filepath.Join(tempDir(), "downloads"), Store: s, Actions: actions, Env: env, Stdout: &stdout, Stderr: &stderr})
 		}
 		runs := func() int {
 			data, err := os.ReadFile(counter)
@@ -334,7 +334,7 @@ func TestRun(t *testing.T) {
 		s, actions := fakes(t)
 		build := func(extra ...string) Result {
 			stderr.Reset()
-			return Run(context.Background(), Options{Dir: dir(), Args: append([]string{"build"}, extra...), TempDir: tempDir(), Store: s, Actions: actions, Env: env, Stdout: &stdout, Stderr: &stderr})
+			return Run(context.Background(), Options{Dir: dir(), Args: append([]string{"build"}, extra...), TempDir: tempDir(), DownloadsDir: filepath.Join(tempDir(), "downloads"), Store: s, Actions: actions, Env: env, Stdout: &stdout, Stderr: &stderr})
 		}
 
 		require.Equal(t, 0, build("--check-determinism").ExitCode, stderr.String())
@@ -361,7 +361,7 @@ func TestRun(t *testing.T) {
 		res := Run(context.Background(), Options{Dir: dir(), Args: []string{"build"}, TempDir: tempDir(), Env: env, Stdout: &stdout, Stderr: &stderr})
 
 		assert.Equal(t, 1, res.ExitCode)
-		assert.Contains(t, stderr.String(), "a cache is required: give Options.CacheDir, or Options.Store and Options.Actions")
+		assert.Contains(t, stderr.String(), "a cache is required: give Options.CacheDir, or Options.Store, Options.Actions and Options.DownloadsDir")
 		assert.NoFileExists(t, filepath.Join(dir(), "tj-out", "app", "ran"), "nothing ran")
 	})
 
@@ -382,14 +382,14 @@ func TestRun(t *testing.T) {
 		write(t, "tijolo-build.yml", "targets:\n  - {name: app, kind: exec, inputs: [a], command: \"cp a b\", outputs: [b]}\n")
 		s, actions := fakes(t)
 
-		res := Run(context.Background(), Options{Dir: dir(), TempDir: tempDir(), Store: s, Actions: actions, Env: env, Stdout: &stdout, Stderr: &stderr})
+		res := Run(context.Background(), Options{Dir: dir(), TempDir: tempDir(), DownloadsDir: filepath.Join(tempDir(), "downloads"), Store: s, Actions: actions, Env: env, Stdout: &stdout, Stderr: &stderr})
 
 		require.Equal(t, 0, res.ExitCode, stderr.String())
 		assert.Contains(t, s.Keys(), fileKey("hello"))
 		assert.Len(t, actions.Actions(), 1)
 	})
 
-	t.Run("a store without an action cache, or both with a directory, is a mistake of the caller", func(t *testing.T) {
+	t.Run("some of the store, the action cache and the downloads directory, or all with a directory, is a mistake of the caller", func(t *testing.T) {
 		RunSetup(t)
 		write(t, "tijolo-build.yml", "targets:\n  - {name: app, kind: exec, command: \"true\"}\n")
 		s, actions := fakes(t)
@@ -397,9 +397,11 @@ func TestRun(t *testing.T) {
 			o    Options
 			want string
 		}{
-			"a store alone":         {Options{Store: s}, "Options.Store and Options.Actions go together"},
-			"an action cache alone": {Options{Actions: actions}, "Options.Store and Options.Actions go together"},
-			"both and a directory":  {Options{Store: s, Actions: actions, CacheDir: t.TempDir()}, "Options.CacheDir cannot be given with"},
+			"a store alone":                   {Options{Store: s}, "Options.Store, Options.Actions and Options.DownloadsDir go together"},
+			"an action cache alone":           {Options{Actions: actions}, "Options.Store, Options.Actions and Options.DownloadsDir go together"},
+			"a downloads directory alone":     {Options{DownloadsDir: t.TempDir()}, "Options.Store, Options.Actions and Options.DownloadsDir go together"},
+			"a store and an action cache":     {Options{Store: s, Actions: actions}, "Options.Store, Options.Actions and Options.DownloadsDir go together"},
+			"all three and a cache directory": {Options{Store: s, Actions: actions, DownloadsDir: t.TempDir(), CacheDir: t.TempDir()}, "Options.CacheDir cannot be given with"},
 		} {
 			t.Run(name, func(t *testing.T) {
 				stderr.Reset()

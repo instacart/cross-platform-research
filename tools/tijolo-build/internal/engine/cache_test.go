@@ -91,6 +91,19 @@ func TestCache(t *testing.T) {
 		assert.Equal(t, checkActions, openCache(t.TempDir(), checkActions, io.Discard, now).mode)
 	})
 
+	t.Run("the downloads directory of an opened cache is in its directory", func(t *testing.T) {
+		dir := t.TempDir()
+
+		assert.Equal(t, filepath.Join(dir, "downloads"), openCache(dir, useActions, io.Discard, now).downloads)
+	})
+
+	t.Run("the downloads directory of a cache that was given is the one that was given", func(t *testing.T) {
+		c, err := cacheOf(Options{Store: store.NewFiles(t.TempDir()), Actions: actioncache.NewFiles(t.TempDir()), DownloadsDir: "/some/downloads"}, useActions, now)
+
+		require.NoError(t, err)
+		assert.Equal(t, "/some/downloads", c.downloads)
+	})
+
 	t.Run("a failing cleanup is said on stderr and does not stop the cache or the other cleanup", func(t *testing.T) {
 		dir := t.TempDir()
 		removeDeadErrHook.WithError(errors.New("disk trouble")).SetupInTest(t)
