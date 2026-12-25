@@ -136,17 +136,20 @@ targets:
 
 An entry with `*`, `?`, `[` or `{` is a pattern, written as in
 [doublestar](https://github.com/bmatcuk/doublestar): `*` and `?` stay inside one name, `[abc]` is
-a set, `{a,b}` is a choice, and `**` as a whole name stands for any number of directories, so
-`internal/**/*.go` is every Go file under `internal`. A pattern gives files only, and never a file
-under `tj-out` or in a directory named `.git`. A file that two patterns match is in the set once. A pattern that
-matches no file is an error, as a path that does not exist is. A directory and a pattern that matches
-a file inside it give that file once.
+a set, `{a,b}` is a choice (no `/` can be inside a set or a choice), and `**` as a whole name stands for any number
+of directories, none included, so `internal/**/*.go` is every Go file under `internal`. An entry that
+matches a directory names everything in it. The tree is read once, and only the directories where an
+entry can still match are entered, so `internal/store/**/*.go` reads only `internal/store`. A file
+that two entries reach is in the set once, also when one is a directory and the other a pattern
+inside it. Nothing is taken from `tj-out` at the top of the project, or from a directory named
+`.git`. A path that is not in the project is an error, and so is a path that goes through a symlink;
+a pattern that matches no file is not an error (the set is just smaller).
 
 `exclude` takes paths and patterns, written the same way and checked the same way (relative paths
 of the project, no labels, none listed twice), except that an entry may be under `tj-out`. It
-leaves out the files its entries match. An entry that matches a directory leaves out everything in
-it. It takes away from what `include` names, so an `exclude` that takes all of it leaves an empty
-set, and it is not an error.
+leaves out the files its entries match, and a directory that an entry matches is not entered. It
+takes away from what `include` names, so an `exclude` that takes all of it leaves an empty set, and
+it is not an error.
 
 The file is checked strictly, and a mistake is reported where it is: syntax errors and unknown fields with their line, the other checks with the name of the target (or its position in the list):
 

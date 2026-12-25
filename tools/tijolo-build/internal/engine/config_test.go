@@ -157,7 +157,7 @@ func TestConfig(t *testing.T) {
 		}
 		kinds["fake"] = kind{
 			newSpec: func() Spec { return &fakeSpec{} },
-			check:   func(Target) error { return nil },
+			prepare: func(Target) error { return nil },
 		}
 		t.Cleanup(func() { delete(kinds, "fake") })
 

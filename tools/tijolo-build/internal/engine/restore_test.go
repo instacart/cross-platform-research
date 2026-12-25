@@ -97,7 +97,7 @@ func TestRestore(t *testing.T) {
 		dir := t.TempDir()
 		files, actions := store.NewFiles(filepath.Join(dir, "store")), actioncache.NewFiles(filepath.Join(dir, "actions"))
 		seed := newCache(files, actions, useActions)
-		_, kept, err := collect(files, src, "output", []string{"a.txt", "bin"}, nil, nil)
+		_, kept, err := collect(files, src, "output", []string{"a.txt", "bin"}, nil)
 		require.NoError(t, err)
 		want, err := m().Key()
 		require.NoError(t, err)

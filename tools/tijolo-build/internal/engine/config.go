@@ -118,18 +118,19 @@ func probeText(v any) string {
 }
 
 // kind is a built-in kind of target: the struct a target of this kind is
-// read into, how to check one and how to build one. A new kind is added here
-// and nowhere else.
+// read into, how to prepare one and how to build one. A new kind is added here
+// and nowhere else. Preparing a target is checking it against its kind and
+// reading what the run needs from it (a list of patterns, say).
 type kind struct {
 	newSpec func() Spec
-	check   func(Target) error
+	prepare func(Target) error
 	run     func(context.Context, Options, *runDir, Target) (manifest.Manifest, error)
 }
 
 // kinds are the built-in kinds of target, by name.
 var kinds = map[string]kind{
-	"exec":    {newSpec: func() Spec { return &execSpec{} }, check: checkExec, run: runExec},
-	"fileset": {newSpec: func() Spec { return &filesetSpec{} }, check: checkFileset, run: runFileset},
+	"exec":    {newSpec: func() Spec { return &execSpec{} }, prepare: prepareExec, run: runExec},
+	"fileset": {newSpec: func() Spec { return &filesetSpec{} }, prepare: prepareFileset, run: runFileset},
 }
 
 // kindNames lists the known kinds, sorted, for messages.
@@ -183,7 +184,7 @@ func loadConfig(dir string) (Config, error) {
 			return Config{}, merrors.Errorf("%s: target %s is defined twice", configFile, t.Name)
 		}
 		seen[t.Name] = true
-		if err := checkTarget(t); err != nil {
+		if err := prepareTarget(t); err != nil {
 			return Config{}, err
 		}
 	}
@@ -194,8 +195,8 @@ func loadConfig(dir string) (Config, error) {
 	return Config{Targets: ordered}, nil
 }
 
-// checkTarget checks a target against its kind.
-func checkTarget(t Target) error {
+// prepareTarget checks a target against its kind and reads what its run needs.
+func prepareTarget(t Target) error {
 	if t.Kind == "" {
 		return merrors.Errorf("%s: target %s has no kind (known kinds: %s)", configFile, t.Name, kindNames())
 	}
@@ -203,7 +204,7 @@ func checkTarget(t Target) error {
 	if !ok {
 		return merrors.Errorf("%s: target %s has unknown kind %q (known kinds: %s)", configFile, t.Name, t.Kind, kindNames())
 	}
-	return k.check(t)
+	return k.prepare(t)
 }
 
 // uses lists the targets an exec target takes the outputs of (its inputs of
@@ -221,8 +222,8 @@ func (s *execSpec) uses() []string {
 // outputs lists the paths an exec target produces.
 func (s *execSpec) outputs() []string { return s.Outputs }
 
-// checkExec checks an exec target.
-func checkExec(t Target) error {
+// prepareExec checks an exec target.
+func prepareExec(t Target) error {
 	spec := t.Spec.(*execSpec)
 	if strings.TrimSpace(spec.Command) == "" {
 		return merrors.Errorf("%s: target %s is of kind exec and needs a command", configFile, t.Name)

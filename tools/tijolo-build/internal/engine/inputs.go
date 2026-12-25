@@ -33,16 +33,13 @@ import (
 // brings nothing. The manifest has a key (its Key is checked here, so a name that a
 // manifest cannot hold fails the target).
 func addInputs(s store.Store, projectDir string, inputs []string, made map[string]manifest.Manifest) (manifest.Manifest, key.Key, error) {
-	return collect(s, projectDir, "input", inputs, made, nil)
+	return collect(s, projectDir, "input", inputs, made)
 }
 
-// collect is addInputs that leaves out what skip says to skip: a file or a
-// directory (with all that is in it) of the project. skip is given the path
-// relative to the project, with slashes; it can be the path of an input itself
-// (skipping a listed directory brings nothing, and is not an error). It is not
-// asked about the outputs of the targets that ":name" inputs take. noun is what
-// an entry of inputs is called in a message ("input", "output", "include entry").
-func collect(s store.Store, projectDir, noun string, inputs []string, made map[string]manifest.Manifest, skip func(path string) bool) (manifest.Manifest, key.Key, error) {
+// collect is addInputs for the paths of any root: the worktree (the outputs of a
+// target) or the project (the files of a fileset). noun is what an entry of inputs
+// is called in a message ("input", "output", "include entry").
+func collect(s store.Store, projectDir, noun string, inputs []string, made map[string]manifest.Manifest) (manifest.Manifest, key.Key, error) {
 	entries := map[string]key.Key{}
 	// from is the input that provides each path.
 	from := map[string]string{}
@@ -59,12 +56,6 @@ func collect(s store.Store, projectDir, noun string, inputs []string, made map[s
 		return fs.WalkDir(os.DirFS(root), rel, func(path string, d fs.DirEntry, err error) error {
 			if err != nil {
 				return merrors.Wrap(err)
-			}
-			if skip != nil && skip(path) {
-				if d.IsDir() {
-					return fs.SkipDir
-				}
-				return nil
 			}
 			if d.IsDir() {
 				return nil

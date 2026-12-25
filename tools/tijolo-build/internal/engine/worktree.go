@@ -238,7 +238,7 @@ func extractOutputs(ctx context.Context, stderr io.Writer, s store.Store, worktr
 			return manifest.Manifest{}, merrors.Wrap(err, merrors.WithMessagef("output %s", out))
 		}
 	}
-	m, k, err := collect(s, worktree, "output", outputs, nil, nil)
+	m, k, err := collect(s, worktree, "output", outputs, nil)
 	if err != nil {
 		return manifest.Manifest{}, err
 	}

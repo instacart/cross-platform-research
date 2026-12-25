@@ -2,15 +2,12 @@ package engine
 
 import (
 	"context"
-	"io/fs"
-	"maps"
+	"errors"
 	"os"
-	"slices"
-	"strings"
 
-	"github.com/bmatcuk/doublestar/v4"
 	"github.com/instacart/go-merrors/merrors"
 
+	"github.com/instacart/cross-platform-research/tools/tijolo-build/internal/fileselect"
 	"github.com/instacart/cross-platform-research/tools/tijolo-build/internal/manifest"
 )
 
@@ -27,16 +24,11 @@ type filesetSpec struct {
 	// names. A path or pattern that matches a directory leaves out everything in
 	// it.
 	Exclude []string `yaml:"exclude"`
+
+	// include and exclude are the same lists, parsed when the target is prepared
+	// (exclude has the entries of defaultExclude at its end).
+	include, exclude []fileselect.Entry
 }
-
-// patternChars are the characters that make an include entry a pattern: *, ?,
-// [ and { as in doublestar (a backslash is not allowed in a path anyway).
-const patternChars = "*?[{"
-
-// isPattern is whether an include entry is a pattern of files, and not a path.
-// A pattern is written as in doublestar: * and ? stay in one name, [abc] is a
-// set, {a,b} is a choice, and ** as a whole name is any number of directories.
-func isPattern(entry string) bool { return strings.ContainsAny(entry, patternChars) }
 
 // includeRules are the rules for the include list: paths of the project.
 var includeRules = pathListRules{field: "include", one: "include entry", many: "include entries"}
@@ -50,8 +42,9 @@ var excludeRules = pathListRules{field: "exclude", one: "exclude entry", many: "
 // it.
 func (s *filesetSpec) outputs() []string { return s.Include }
 
-// checkFileset checks a fileset target.
-func checkFileset(t Target) error {
+// prepareFileset checks a fileset target, and reads its lists of paths and
+// patterns.
+func prepareFileset(t Target) error {
 	spec := t.Spec.(*filesetSpec)
 	if len(spec.Include) == 0 {
 		return merrors.Errorf("%s: target %s is of kind fileset and needs include", configFile, t.Name)
@@ -59,97 +52,56 @@ func checkFileset(t Target) error {
 	if err := checkPathList(t, includeRules, spec.Include); err != nil {
 		return err
 	}
-	for _, entry := range spec.Include {
-		if isPattern(entry) && !doublestar.ValidatePattern(entry) {
-			return merrors.Errorf("%s: target %s: include entry %q is not a valid pattern", configFile, t.Name, entry)
-		}
-	}
 	if err := checkPathList(t, excludeRules, spec.Exclude); err != nil {
 		return err
 	}
-	for _, entry := range spec.Exclude {
-		if !doublestar.ValidatePattern(entry) {
-			return merrors.Errorf("%s: target %s: exclude entry %q is not a valid pattern", configFile, t.Name, entry)
-		}
+	var err error
+	if spec.include, err = parseEntries(t, includeRules, spec.Include); err != nil {
+		return err
 	}
+	if spec.exclude, err = parseEntries(t, excludeRules, spec.Exclude); err != nil {
+		return err
+	}
+	spec.exclude = append(spec.exclude, defaultExclude...)
 	return nil
 }
 
-// excluder is the skip function for the files that exclude leaves out: it says
-// yes to a path that an entry matches, or that is inside a directory that an
-// entry matches. It is nil when nothing is excluded.
-func excluder(exclude []string) func(path string) bool {
-	if len(exclude) == 0 {
-		return nil
-	}
-	return func(path string) bool {
-		for end := 0; end <= len(path); end++ {
-			if end < len(path) && path[end] != '/' {
-				continue
-			}
-			for _, entry := range exclude {
-				// The entries were checked when the file was read.
-				if ok, _ := doublestar.Match(entry, path[:end]); ok {
-					return true
-				}
-			}
-		}
-		return false
-	}
-}
+// defaultExclude is what no fileset takes, whatever its lists say: the files of a
+// directory named .git (a submodule or a worktree has its own, at any depth) and
+// of one named like the output directory (a project below this one has its own).
+var defaultExclude = []fileselect.Entry{fileselect.MustParse("**/.git"), fileselect.MustParse("**/" + outDir)}
 
-// expandInclude turns the include entries into paths. A path stays as it is,
-// and a pattern becomes the files of the project it matches, each once even
-// when two patterns match it. The files under tj-out, and the files in a
-// directory named .git at any depth, are never matched. A pattern that matches
-// no file is an error, as a path that does not exist is.
-func expandInclude(projectDir string, include []string) ([]string, error) {
-	var paths []string
-	given := map[string]bool{}
-	matched := map[string]bool{}
-	for _, entry := range include {
-		if !isPattern(entry) {
-			paths = append(paths, entry)
-			given[entry] = true
-			continue
-		}
-		found := false
-		err := doublestar.GlobWalk(os.DirFS(projectDir), entry, func(path string, _ fs.DirEntry) error {
-			if underDir(path, outDir) || slices.Contains(strings.Split(path, "/"), ".git") {
-				return nil
-			}
-			found = true
-			matched[path] = true
-			return nil
-		}, doublestar.WithFilesOnly(), doublestar.WithNoFollow())
+// parseEntries reads the entries of a list as paths and patterns.
+func parseEntries(t Target, rules pathListRules, list []string) ([]fileselect.Entry, error) {
+	var entries []fileselect.Entry
+	for _, text := range list {
+		entry, err := fileselect.Parse(text)
 		if err != nil {
-			return nil, merrors.Wrap(err, merrors.WithMessagef("include entry %q", entry))
+			return nil, merrors.Errorf("%s: target %s: %s entry %q %s", configFile, t.Name, rules.field, text, err.Error())
 		}
-		if !found {
-			return nil, merrors.Errorf("include entry %q matches no file of the project", entry)
-		}
+		entries = append(entries, entry)
 	}
-	for _, path := range slices.Sorted(maps.Keys(matched)) {
-		if !given[path] {
-			paths = append(paths, path)
-		}
-	}
-	return paths, nil
+	return entries, nil
 }
-
-// underDir is whether path is dir or is inside it.
-func underDir(path, dir string) bool { return path == dir || strings.HasPrefix(path, dir+"/") }
 
 // runFileset makes the manifest of the files a fileset target names. Nothing is
 // run and nothing is copied to tj-out: the files are in the store, and the
 // targets that use the fileset get them from there.
 func runFileset(_ context.Context, o Options, rd *runDir, t Target) (manifest.Manifest, error) {
 	spec := t.Spec.(*filesetSpec)
-	paths, err := expandInclude(o.Dir, spec.Include)
+	if len(spec.include) == 0 {
+		// prepareFileset reads the lists, and needs at least one include entry.
+		return manifest.Manifest{}, merrors.Errorf("target %s: the fileset was not prepared", t.Name)
+	}
+	files, err := fileselect.Select(os.DirFS(o.Dir), spec.include, spec.exclude)
+	var notFound *fileselect.NotFoundError
+	if errors.As(err, &notFound) {
+		err = merrors.Wrap(err, merrors.WithMessagef("include entry %s does not exist in the project", notFound.Entry), merrors.OmitWrappedMessage())
+	}
 	if err != nil {
 		return manifest.Manifest{}, merrors.Wrap(err, merrors.WithMessagef("target %s: cannot collect its files", t.Name))
 	}
-	m, _, err := collect(rd.cache.store, o.Dir, "include entry", paths, rd.made, excluder(spec.Exclude))
+	m, _, err := collect(rd.cache.store, o.Dir, "include entry", files, rd.made)
 	if err != nil {
 		return manifest.Manifest{}, merrors.Wrap(err, merrors.WithMessagef("target %s: cannot collect its files", t.Name))
 	}
