@@ -1,15 +1,18 @@
-// Package actionkey makes the key of an action: a sha256 of everything that
-// decides what a command produces, so that two actions with the same key
-// produce the same outputs.
+// Package actionkey makes the keys of the action cache: the key of an action is
+// a sha256 of everything that decides what a command produces, so that two
+// actions with the same key produce the same outputs, and the key of a fetch is
+// the digest of a download and what is done with it (see Fetch).
 //
-// The key is the sha256 of the fields written one after another, each as its
-// length and its bytes, so no two different actions write the same bytes. The
-// bytes are not a document anyone reads, and they are not meant to be decoded.
+// A key is the sha256 of the fields written one after another, each as its
+// length and its bytes, so no two different sets of fields write the same bytes,
+// and a marker that comes first keeps the kinds of key apart. The bytes are not a
+// document anyone reads, and they are not meant to be decoded.
 package actionkey
 
 import (
 	"crypto/sha256"
 	"encoding/binary"
+	"hash"
 	"io"
 	"slices"
 	"strconv"
@@ -43,26 +46,45 @@ type Action struct {
 
 // Key is the key of the action.
 func (a Action) Key() actioncache.ActionKey {
-	h := sha256.New()
-	field := func(s string) {
-		var n [binary.MaxVarintLen64]byte
-		h.Write(n[:binary.PutUvarint(n[:], uint64(len(s)))])
-		_, _ = io.WriteString(h, s)
-	}
-	list := func(items []string) {
-		field(strconv.Itoa(len(items)))
-		for _, s := range items {
-			field(s)
-		}
-	}
-	field(marker)
-	field(a.Kind)
-	field(a.Command)
-	list(set(a.Outputs))
-	list(environment(a.Env))
-	field(a.Inputs.String())
-	return actioncache.ActionKey(h.Sum(nil))
+	w := newWriter(marker)
+	w.field(a.Kind)
+	w.field(a.Command)
+	w.list(set(a.Outputs))
+	w.list(environment(a.Env))
+	w.field(a.Inputs.String())
+	return w.key()
 }
+
+// writer writes the fields of a key one after another, each as its length and
+// its bytes, which is what keeps two different lists of fields from writing the
+// same bytes.
+type writer struct{ h hash.Hash }
+
+// newWriter starts the bytes of a key with the marker, which names what the key
+// is and its version.
+func newWriter(marker string) writer {
+	w := writer{sha256.New()}
+	w.field(marker)
+	return w
+}
+
+// field writes one field.
+func (w writer) field(s string) {
+	var n [binary.MaxVarintLen64]byte
+	w.h.Write(n[:binary.PutUvarint(n[:], uint64(len(s)))])
+	_, _ = io.WriteString(w.h, s)
+}
+
+// list writes a list: the number of items, and each item as a field.
+func (w writer) list(items []string) {
+	w.field(strconv.Itoa(len(items)))
+	for _, s := range items {
+		w.field(s)
+	}
+}
+
+// key is the key that the fields written so far make.
+func (w writer) key() actioncache.ActionKey { return actioncache.ActionKey(w.h.Sum(nil)) }
 
 // set is items sorted, without repeats.
 func set(items []string) []string {
