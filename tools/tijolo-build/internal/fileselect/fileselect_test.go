@@ -3,6 +3,8 @@ package fileselect
 import (
 	"errors"
 	"io/fs"
+	"path"
+	"strings"
 	"testing"
 	"testing/fstest"
 
@@ -328,6 +330,85 @@ func TestFileselect(t *testing.T) {
 			assert.ElementsMatch(t, []string{"internal/store", "internal/store/deep"}, counting.dirs, "the names before the first pattern are looked up, not read")
 		})
 
+		t.Run("a name that the listing has is not looked up", func(t *testing.T) {
+			counting := &lstats{MapFS: tree("a/x.go", "a/y.go")}
+
+			got, err := Select(counting, parse(t, "a/*.go", "a/x.go"), nil)
+
+			require.NoError(t, err)
+			assert.Equal(t, []string{"a/x.go", "a/y.go"}, got)
+			assert.NotContains(t, counting.names, "a/x.go", "a is read, and its listing has x.go")
+		})
+
+		t.Run("a name that the listing lacks is looked up, and is not found when it is not there", func(t *testing.T) {
+			counting := &lstats{MapFS: tree("a/x.go")}
+
+			_, err := Select(counting, parse(t, "a/*.go", "a/zz.go"), nil)
+
+			var notFound *NotFoundError
+			require.True(t, errors.As(err, &notFound))
+			assert.Equal(t, "a/zz.go", notFound.Entry)
+			assert.Contains(t, counting.names, "a/zz.go")
+			assert.NotContains(t, counting.names, "a/x.go")
+		})
+
+		t.Run("a name that cannot be looked up is an error", func(t *testing.T) {
+			_, err := Select(unlookable{tree("a/x.go")}, parse(t, "a/*.go", "a/zz.go"), nil)
+
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "disk trouble")
+		})
+
+		t.Run("two names that differ only by case are fine when the directory has both", func(t *testing.T) {
+			got, err := Select(tree("a/README", "a/readme"), parse(t, "a/*", "a/README"), nil)
+
+			require.NoError(t, err)
+			assert.Equal(t, []string{"a/README", "a/readme"}, got)
+		})
+
+		t.Run("a name that is found but is not in the listing, whatever the case, is an error", func(t *testing.T) {
+			_, err := Select(hiding{MapFS: tree("a/x.go", "a/y.go"), name: "y.go"}, parse(t, "a/*.md", "a/y.go"), nil)
+
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "a/y.go is found by the file system but is not in the listing of a")
+		})
+
+		t.Run("on a file system that ignores case", func(t *testing.T) {
+			fsys := ignoringCase{MapFS: tree("cmd/main.go")}
+
+			t.Run("a name is matched as the file system matches it when nothing is read", func(t *testing.T) {
+				got, err := Select(fsys, parse(t, "CMD/main.go"), nil)
+
+				require.NoError(t, err)
+				assert.Equal(t, []string{"CMD/main.go"}, got)
+			})
+
+			t.Run("with more than one such name the error is the one of the first, whatever the order", func(t *testing.T) {
+				both := ignoringCase{MapFS: tree("cmd/main.go", "pkg/x.go")}
+
+				for range 20 {
+					_, err := Select(both, parse(t, "PKG/x.go", "CMD/main.go", "**/*.md"), nil)
+
+					require.Error(t, err)
+					assert.Contains(t, err.Error(), "CMD is spelled cmd on disk")
+				}
+			})
+
+			t.Run("a name that the read directory has with other case is an error", func(t *testing.T) {
+				_, err := Select(fsys, parse(t, "CMD/main.go", "**/*.md"), nil)
+
+				require.Error(t, err)
+				assert.Contains(t, err.Error(), "CMD is spelled cmd on disk: this file system ignores case, so write the path as the disk has it, or rename the path on the disk")
+			})
+
+			t.Run("the name is the one that was asked for, whichever name Lstat gives back", func(t *testing.T) {
+				_, err := Select(ignoringCase{MapFS: tree("cmd/main.go"), onDisk: true}, parse(t, "CMD/main.go", "**/*.md"), nil)
+
+				require.Error(t, err)
+				assert.Contains(t, err.Error(), "CMD is spelled cmd on disk")
+			})
+		})
+
 		t.Run("a path with no pattern reads no directory but the ones under it", func(t *testing.T) {
 			counting := &reads{MapFS: tree("cmd/tj/main.go", "cmd/tj/other.go", "cmd/x/y.go", "docs/e.md")}
 
@@ -392,4 +473,60 @@ type reads struct {
 func (r *reads) ReadDir(name string) ([]fs.DirEntry, error) {
 	r.dirs = append(r.dirs, name)
 	return fs.ReadDir(r.MapFS, name)
+}
+
+// lstats is a file system that remembers the names that were looked up.
+type lstats struct {
+	fstest.MapFS
+	names []string
+}
+
+func (l *lstats) Lstat(name string) (fs.FileInfo, error) {
+	l.names = append(l.names, name)
+	return l.MapFS.Lstat(name)
+}
+
+// ignoringCase is a file system that finds a name whatever its case, as macOS
+// does, and says the name that was asked for, as os.Lstat does.
+type ignoringCase struct {
+	fstest.MapFS
+	// onDisk is whether Lstat says the name on disk, not the name that was asked for.
+	onDisk bool
+}
+
+func (i ignoringCase) Lstat(name string) (fs.FileInfo, error) {
+	for p := range i.MapFS {
+		if len(p) >= len(name) && strings.EqualFold(p[:len(name)], name) && (len(p) == len(name) || p[len(name)] == '/') {
+			info, err := i.MapFS.Lstat(p[:len(name)])
+			if i.onDisk {
+				return info, err
+			}
+			return asked{info, name}, err
+		}
+	}
+	return nil, fs.ErrNotExist
+}
+
+type asked struct {
+	fs.FileInfo
+	name string
+}
+
+func (a asked) Name() string { return path.Base(a.name) }
+
+// hiding is a file system that does not list one name, though it finds it.
+type hiding struct {
+	fstest.MapFS
+	name string
+}
+
+func (h hiding) ReadDir(dir string) ([]fs.DirEntry, error) {
+	all, err := fs.ReadDir(h.MapFS, dir)
+	var listed []fs.DirEntry
+	for _, e := range all {
+		if e.Name() != h.name {
+			listed = append(listed, e)
+		}
+	}
+	return listed, err
 }

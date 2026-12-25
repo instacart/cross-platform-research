@@ -111,14 +111,17 @@ type NotFoundError struct {
 // looked for, as long as the walk gets to the directory that exclude cuts: with a
 // parent that is not in the tree, the entry is still not found.
 //
-// A path looked up is matched as the file system matches it: on one that ignores
-// case (macOS, Windows), CMD/main.go finds cmd/main.go and is returned as it was
-// written, while a pattern that reads the directory returns the name on disk.
-//
 // A directory is read only when an entry may match more than one name in it: when
 // every entry that is still alive in a directory waits for a name with no
 // pattern, those names are looked up one by one, so that a path like
-// cmd/tj/main.go reads nothing.
+// cmd/tj/main.go reads nothing. In a directory that is read, a name with no
+// pattern that the listing lacks is looked up as well.
+//
+// A name that is looked up when nothing is read is matched as the file system
+// matches it: on one that ignores case (macOS, Windows), CMD/main.go finds
+// cmd/main.go and is returned as it was written. When the directory is read, the
+// names are the ones on disk, and a name that the listing lacks and the file
+// system finds anyway is an error that says how the disk spells it.
 //
 // A symlink is never entered. One that an entry matches is a file of the result,
 // and it is for the caller to say what it thinks of it. For that fsys must say
@@ -313,17 +316,32 @@ func (w *walker) reach(in candidates, excluded bool) {
 // children are the files and directories of dir to look at. The directory is read,
 // unless nothing is selected in all of it and every entry still alive waits for a
 // name with no pattern: then those names are looked up, which is what a path like
-// cmd/tj/main.go needs.
+// cmd/tj/main.go needs. A name with no pattern that a directory that is read does
+// not list is looked up too. One that is found is an error: usually a file system
+// that ignores case, and then the error says how the disk spells it, but it can be
+// a file that was made after the listing.
 func (w *walker) children(dir string, include candidates, all bool) ([]fs.DirEntry, error) {
-	if include.pattern || all {
-		children, err := fs.ReadDir(w.fsys, dir)
-		if err != nil {
+	var children []fs.DirEntry
+	read := include.pattern || all
+	if read {
+		var err error
+		if children, err = fs.ReadDir(w.fsys, dir); err != nil {
 			return nil, merrors.Wrap(err)
 		}
-		return children, nil
 	}
-	var children []fs.DirEntry
+	listed := children
+	have := map[string]bool{}
+	if len(include.literal) > 0 {
+		for _, c := range listed {
+			have[c.Name()] = true
+		}
+	}
+	// unlisted are the names found that a directory that was read does not list.
+	var unlisted []string
 	for name := range include.literal {
+		if have[name] {
+			continue
+		}
 		info, err := fs.Lstat(w.fsys, join(dir, name))
 		if errors.Is(err, fs.ErrNotExist) {
 			continue
@@ -332,6 +350,23 @@ func (w *walker) children(dir string, include candidates, all bool) ([]fs.DirEnt
 			return nil, merrors.Wrap(err)
 		}
 		children = append(children, fs.FileInfoToDirEntry(info))
+		if read {
+			unlisted = append(unlisted, name)
+		}
+	}
+	if len(unlisted) > 0 {
+		// A name that the listing lacks and that was found. On a file system that
+		// ignores case that is a name spelled in another case. It can also be a
+		// file made after the listing, or another spelling of the name (Unicode
+		// normalization, a short name), which EqualFold does not see. The lookups
+		// ran in any order: the error is the one of the first name as it was asked.
+		name := slices.Min(unlisted)
+		for _, c := range listed {
+			if strings.EqualFold(c.Name(), name) {
+				return nil, merrors.Errorf("%s is spelled %s on disk: this file system ignores case, so write the path as the disk has it, or rename the path on the disk", join(dir, name), join(dir, c.Name()))
+			}
+		}
+		return nil, merrors.Errorf("%s is found by the file system but is not in the listing of %s: the disk may spell it differently, or the file may be new", join(dir, name), dir)
 	}
 	return children, nil
 }
