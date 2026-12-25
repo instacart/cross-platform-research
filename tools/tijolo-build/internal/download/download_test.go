@@ -242,20 +242,57 @@ func TestDownload(t *testing.T) {
 			}
 		})
 
-		t.Run("a range that the server answers from another byte is an error", func(t *testing.T) {
+		t.Run("a range that the server answers from another byte is asked again without it", func(t *testing.T) {
 			for _, header := range []string{"bytes 0-99/100", "bytes 5", "bytes x-99/100", "items 100-199/200", ""} {
 				t.Run(header, func(t *testing.T) {
 					s := serve(t, func(w http.ResponseWriter, r *http.Request) {
-						w.Header().Set("Content-Range", header)
-						w.WriteHeader(http.StatusPartialContent)
+						if r.Header.Get("Range") != "" {
+							w.Header().Set("Content-Range", header)
+							w.WriteHeader(http.StatusPartialContent)
+							return
+						}
+						io.WriteString(w, body)
 					})
+					f := fileWith(t, body[:100])
 
-					err := Get(ctx, s.Client(), s.URL, fileWith(t, body[:100]), want)
+					err := Get(ctx, s.Client(), s.URL, f, want)
 
-					require.Error(t, err)
-					assert.ErrorContains(t, err, "to a request for bytes from 100")
+					require.NoError(t, err)
+					assert.Equal(t, body, held(t, f))
+					assert.Equal(t, []string{"bytes=100-", ""}, s.asked())
 				})
 			}
+		})
+
+		t.Run("a server that rejects the range is asked again without it", func(t *testing.T) {
+			for _, status := range []int{http.StatusBadRequest, http.StatusForbidden, http.StatusNotImplemented, http.StatusServiceUnavailable} {
+				t.Run(http.StatusText(status), func(t *testing.T) {
+					s := serve(t, func(w http.ResponseWriter, r *http.Request) {
+						if r.Header.Get("Range") != "" {
+							w.WriteHeader(status)
+							return
+						}
+						io.WriteString(w, body)
+					})
+					f := fileWith(t, body[:100])
+
+					err := Get(ctx, s.Client(), s.URL, f, want)
+
+					require.NoError(t, err)
+					assert.Equal(t, body, held(t, f))
+					assert.Equal(t, []string{"bytes=100-", ""}, s.asked())
+				})
+			}
+		})
+
+		t.Run("a server that rejects the range and the whole body is an error", func(t *testing.T) {
+			s := serve(t, func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusForbidden) })
+
+			err := Get(ctx, s.Client(), s.URL, fileWith(t, body[:100]), want)
+
+			require.Error(t, err)
+			assert.ErrorContains(t, err, "answered 403 Forbidden")
+			assert.Equal(t, []string{"bytes=100-", ""}, s.asked())
 		})
 
 		t.Run("a partial answer to a request for the whole body is an error", func(t *testing.T) {

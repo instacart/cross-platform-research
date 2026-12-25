@@ -5,6 +5,7 @@ package download
 import (
 	"context"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -20,6 +21,10 @@ type Digest [sha256.Size]byte
 // String is the digest in hexadecimal.
 func (d Digest) String() string { return fmt.Sprintf("%x", d[:]) }
 
+// errRangeRejected is what fetch reports for a request for a range that the server
+// did not answer with the range: another status, or a range from another byte.
+var errRangeRejected = merrors.NewSentinel("the server did not give the range")
+
 // File is the file that holds the bytes: what an *os.File opened for reading and
 // writing is.
 type File interface {
@@ -34,11 +39,12 @@ type File interface {
 //
 //  1. If the bytes in f have the digest already, nothing is downloaded.
 //  2. If f is not empty, the rest is asked of the server (a Range request from
-//     the size of f) and the whole file is hashed again. A server that does not
-//     answer a range gives the whole body, which replaces what f holds, and a
-//     wrong digest is then the end: asking again would give the same body.
-//  3. If the digest is still wrong, the whole body is downloaded to f, which it
-//     replaces, and hashed.
+//     the size of f) and the whole file is hashed again. A server that gives the
+//     whole body (a 200) replaces what f holds, and a wrong digest is then the
+//     end: asking again would give the same body.
+//  3. If the digest is still wrong, or the server did not give the range (it
+//     answered with an error status, or with a range from another byte), the whole
+//     body is downloaded to f, which it replaces, and hashed.
 //  4. If it is wrong again, the error shows both digests, and f holds what the
 //     server gave.
 //
@@ -53,19 +59,9 @@ func Get(ctx context.Context, client *http.Client, url string, f File, want Dige
 		if sum == want {
 			return nil
 		}
-		fromStart, err := fetch(ctx, client, url, f, size)
-		if err != nil {
+		done, err := resume(ctx, client, url, f, size, want)
+		if done || err != nil {
 			return err
-		}
-		if sum, _, err = sumOf(f); err != nil {
-			return err
-		}
-		if sum == want {
-			return nil
-		}
-		if fromStart {
-			// The server gave the whole body: another try would give the same.
-			return mismatch(url, sum, want)
 		}
 	}
 	if _, err := fetch(ctx, client, url, f, 0); err != nil {
@@ -78,6 +74,31 @@ func Get(ctx context.Context, client *http.Client, url string, f File, want Dige
 		return mismatch(url, sum, want)
 	}
 	return nil
+}
+
+// resume asks for the rest of the body, which goes after the size bytes that f
+// holds, and says whether f has the digest now. A server that does not give the
+// range is not an error: the caller downloads the whole body next. A whole body with
+// a wrong digest is an error, as another try would give the same body.
+func resume(ctx context.Context, client *http.Client, url string, f File, size int64, want Digest) (bool, error) {
+	fromStart, err := fetch(ctx, client, url, f, size)
+	if errors.Is(err, errRangeRejected) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	sum, _, err := sumOf(f)
+	if err != nil {
+		return false, err
+	}
+	if sum == want {
+		return true, nil
+	}
+	if fromStart {
+		return false, mismatch(url, sum, want)
+	}
+	return false, nil
 }
 
 // mismatch is the error of a body that has another digest than the declared one.
@@ -105,7 +126,9 @@ func sumOf(f File) (Digest, int64, error) {
 // offset is the body and nothing else: with a range that is the size of f already
 // (nothing is cut), and with a body that comes from the start (the server did not
 // answer the range, or offset is 0) it is the whole file, which the body replaces.
-// An answer that gives no body to write (a 416) leaves f as it is.
+// An answer that gives no body to write (a 416) leaves f as it is. The result is
+// whether the body came from the start of the resource. A range that the server did
+// not give is an error that matches errRangeRejected.
 func fetch(ctx context.Context, client *http.Client, url string, f File, offset int64) (bool, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
@@ -126,10 +149,12 @@ func fetch(ctx context.Context, client *http.Client, url string, f File, offset 
 		return false, nil
 	case resp.StatusCode == http.StatusPartialContent && offset > 0:
 		if start, ok := rangeStart(resp.Header.Get("Content-Range")); !ok || start != offset {
-			return false, merrors.Errorf("%s answered %q to a request for bytes from %d", url, resp.Header.Get("Content-Range"), offset)
+			return false, merrors.Wrap(errRangeRejected, merrors.WithMessagef("%s answered %q to a request for bytes from %d", url, resp.Header.Get("Content-Range"), offset))
 		}
 	case resp.StatusCode == http.StatusOK:
 		offset = 0
+	case offset > 0:
+		return false, merrors.Wrap(errRangeRejected, merrors.WithMessagef("%s answered %s to a request for bytes from %d", url, resp.Status, offset))
 	default:
 		return false, merrors.Errorf("%s answered %s", url, resp.Status)
 	}
