@@ -1,0 +1,6 @@
+targets:
+  - name: t
+    kind: exec
+    inputs: [src, src/a.txt]
+    command: cat src/a.txt > copy.txt
+    outputs: [copy.txt]

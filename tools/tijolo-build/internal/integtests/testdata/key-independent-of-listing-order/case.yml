@@ -1,0 +1,6 @@
+# the order the outputs are listed in does not change the key (same key as key-independent-of-listing-order-reversed)
+args: [resolve, ":two"]
+stdout:
+  equals: |
+    d:040000:ff16a2eb0443f327784fbe8a49d2a2bfaefe0f2eb3dd8a4494864f93ed64ac69
+ignore: [tj-out]

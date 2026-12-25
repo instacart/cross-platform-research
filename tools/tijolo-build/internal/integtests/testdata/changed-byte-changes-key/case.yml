@@ -1,0 +1,6 @@
+# a changed byte in an output gives another key (compare resolve-prints-a-stable-key)
+args: [resolve, ":copy"]
+stdout:
+  equals: |
+    d:040000:458b49271a9280a7b2de783d80efe382141d5bbc46e138fc45a3c2f1388fdb6d
+ignore: [tj-out]

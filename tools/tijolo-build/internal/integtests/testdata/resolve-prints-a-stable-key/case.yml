@@ -1,0 +1,8 @@
+# tj resolve runs the target and prints the key of its outputs on standard output, and the output of the command on standard error
+args: [resolve, ":copy"]
+stdout:
+  equals: |
+    d:040000:c2f16431f6d70d1b226552044dedf0d836b350b5700aa16f29ee0c2d0853bf0f
+stderr:
+  contains: ['copy | noisy']
+ignore: [tj-out]

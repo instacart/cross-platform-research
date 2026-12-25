@@ -7,7 +7,15 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"path/filepath"
 	"strings"
+	"time"
+
+	"github.com/instacart/go-merrors/merrors"
+
+	"github.com/instacart/cross-platform-research/tools/tijolo-build/internal/actioncache"
+	"github.com/instacart/cross-platform-research/tools/tijolo-build/internal/manifest"
+	"github.com/instacart/cross-platform-research/tools/tijolo-build/internal/store"
 )
 
 // Options is everything Run needs. Nothing is read from the process (no
@@ -21,13 +29,30 @@ type Options struct {
 	// TempDir is the directory under which the engine makes the temporary
 	// directories its actions run in (tj-<random>/worktree). It is required.
 	TempDir string
-	// Env is the environment of the commands the engine runs, as a list of
-	// "KEY=value" strings. A nil Env means an empty environment: nothing is
-	// inherited from the process.
-	Env []string
+	// CacheDir is the directory of the cache, where the outputs of the targets
+	// are kept between runs.
+	CacheDir string
+	// Store and Actions are a cache that the caller made, in place of CacheDir: the
+	// blobs of the outputs are kept in Store, and the action of each target is
+	// recorded in Actions. DownloadsDir is where the fetch targets make their
+	// downloads (a cache in CacheDir has its own). The three go together, and are
+	// not given with CacheDir. A cache is required: give CacheDir, or Store,
+	// Actions and DownloadsDir.
+	Store        store.Store
+	Actions      actioncache.ActionCache
+	DownloadsDir string
+	// Env is the environment that the env lists of the targets take their
+	// values from. A nil Env means an empty one: nothing is inherited from the
+	// process.
+	Env map[string]string
 	// Stdout and Stderr receive the engine's output and the output of the
 	// commands it runs.
 	Stdout, Stderr io.Writer
+	// Kill, once it is done, ends the grace period of the commands that are
+	// being stopped: they are killed at once. It only takes effect after the
+	// context passed to Run has been cancelled, which is what starts stopping
+	// them. Nil means never.
+	Kill context.Context
 }
 
 // Result is what Run reports back to its caller.
@@ -35,12 +60,18 @@ type Result struct {
 	// ExitCode is 0 on success, 1 when the run failed and 2 for a mistake on
 	// the command line.
 	ExitCode int
+	// Ran is how many targets ran their command, including one that failed.
+	Ran int
+	// Restored is how many targets were not run because the cache already
+	// had the outputs of their action.
+	Restored int
 }
 
 // Run does what the command line in o.Args says: by default it reads
 // tijolo-build.yml in o.Dir and runs its targets in dependency order (see
 // Config.Targets), stopping at the first one that fails; with target names
-// it runs those targets and the ones they use.
+// it runs those targets and the ones they use. tj resolve does the same for one
+// target and then prints the key of its outputs.
 func Run(ctx context.Context, o Options) Result {
 	cmd, err := parseArgs(o.Args)
 	if err != nil {
@@ -62,23 +93,68 @@ func Run(ctx context.Context, o Options) Result {
 	if err != nil {
 		return fail(o, err)
 	}
+	c, err := cacheOf(o, cmd.actions(), time.Now())
+	if err != nil {
+		return fail(o, err)
+	}
 	rd, err := newRunDir(o.TempDir, cmd.keep)
 	if err != nil {
 		return fail(o, err)
 	}
+	rd.cache = c
+	cleanStaging(o.Dir, o.Stderr, time.Now())
 	res := Result{}
+	runOptions := o
+	if cmd.name == "resolve" {
+		// Standard output is for the key alone, so that it can be read by a program.
+		runOptions.Stdout = o.Stderr
+	}
 	for _, target := range targets {
-		if err := runTarget(ctx, o, rd, target); err != nil {
+		outs, err := runTarget(ctx, runOptions, rd, target)
+		if err != nil {
 			res = fail(o, err)
 			break
 		}
+		rd.made[target.Name] = outs
+	}
+	res.Ran, res.Restored = int(rd.ran.Load()), int(rd.restored.Load())
+	if cmd.name == "resolve" && res.ExitCode == 0 {
+		if err := printResolved(o.Stdout, cmd.targets[0], cmd.file, rd.made[cmd.targets[0]]); err != nil {
+			res = fail(o, err)
+		}
 	}
 	if cmd.keep {
-		fmt.Fprintf(o.Stderr, "tj: the worktrees of the actions were kept in %s\ntj: to remove them: rm -rf %s\n", rd.path, shellQuote(rd.path))
-	} else if err := removeRunDirErrHook.Apply(rd.close()); err != nil {
-		fmt.Fprintf(o.Stderr, "tj: cannot remove %s: %v\n", rd.path, err)
+		fmt.Fprintf(o.Stderr, "tj: the worktrees of the actions were kept in %s\ntj: to remove them: rm -rf %s %s\n", rd.path, shellQuote(rd.path), shellQuote(rd.marker))
+	} else if err := rd.close(); err != nil {
+		fmt.Fprintf(o.Stderr, "tj: %v\n", err)
+	}
+	if ctx.Err() == nil { // a cancelled build exits at once; the next one cleans
+		cleanOldRuns(filepath.Dir(rd.path), rd.marker, o.Stderr)
 	}
 	return res
+}
+
+// printResolved prints what tj resolve was asked for: the key of the outputs of the
+// target, or of the file of them at path.
+func printResolved(w io.Writer, target, path string, outs manifest.Manifest) error {
+	if path == "" {
+		k, err := outs.Key()
+		if err != nil {
+			return merrors.Wrap(err, merrors.WithMessagef("target %s: cannot make the key of its outputs", target))
+		}
+		fmt.Fprintln(w, k)
+		return nil
+	}
+	if k, ok := outs.Entries[path]; ok {
+		fmt.Fprintln(w, k)
+		return nil
+	}
+	for entry := range outs.Entries {
+		if strings.HasPrefix(entry, path+"/") {
+			return merrors.Errorf("%s is a directory in the outputs of :%s, not a file (directories are not supported yet)", path, target)
+		}
+	}
+	return merrors.Errorf("%s is not in the outputs of :%s", path, target)
 }
 
 // fail prints an error as tj reports it, with the usage text after a mistake on

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -99,6 +100,56 @@ func TestConfig(t *testing.T) {
 		assert.Equal(t, []string{"out/bin"}, spec.Outputs)
 	})
 
+	t.Run("reads a fileset, and a target that uses it comes after it", func(t *testing.T) {
+		RunSetup(t)
+		write(t, "targets:\n  - {name: vet, kind: exec, command: x, inputs: [':src']}\n  - {name: src, kind: fileset, include: [cmd, go.mod]}\n")
+
+		cfg, err := loadConfig(dir())
+
+		require.NoError(t, err)
+		require.Len(t, cfg.Targets, 2)
+		assert.Equal(t, "src", cfg.Targets[0].Name)
+		spec := cfg.Targets[0].Spec.(*filesetSpec)
+		assert.Equal(t, []string{"cmd", "go.mod"}, spec.Include)
+		assert.Equal(t, []string{"cmd", "go.mod"}, spec.outputs(), "what a fileset produces is the paths it names")
+	})
+
+	t.Run("reads a fetch, and a target that uses it comes after it", func(t *testing.T) {
+		RunSetup(t)
+		write(t, "targets:\n  - {name: use, kind: exec, command: x, inputs: [':go']}\n  - {name: go, kind: fetch, url: 'https://example.com/go', sha256: '"+strings.Repeat("ab", 32)+"', path: bin/go, executable: true}\n")
+
+		cfg, err := loadConfig(dir())
+
+		require.NoError(t, err)
+		require.Len(t, cfg.Targets, 2)
+		assert.Equal(t, "go", cfg.Targets[0].Name)
+		spec := cfg.Targets[0].Spec.(*fetchSpec)
+		assert.Equal(t, "https://example.com/go", spec.URL)
+		assert.True(t, spec.Executable)
+		assert.Equal(t, []string{"bin/go"}, spec.outputs(), "what a fetch produces is its file")
+	})
+
+	t.Run("an exclude entry may be inside another one, or under tj-out", func(t *testing.T) {
+		RunSetup(t)
+		write(t, "targets:\n  - {name: src, kind: fileset, include: [cmd], exclude: [cmd/a, cmd/a/b, tj-out/x]}\n")
+
+		cfg, err := loadConfig(dir())
+
+		require.NoError(t, err)
+		assert.Equal(t, []string{"cmd/a", "cmd/a/b", "tj-out/x"}, cfg.Targets[0].Spec.(*filesetSpec).Exclude)
+	})
+
+	t.Run("a path inside another path of the same list is fine", func(t *testing.T) {
+		RunSetup(t)
+		write(t, "targets:\n  - {name: a, kind: exec, command: x, inputs: [src, src/x.txt], outputs: [dist, dist/all.txt]}\n  - {name: s, kind: fileset, include: [cmd, cmd/tj]}\n")
+
+		cfg, err := loadConfig(dir())
+
+		require.NoError(t, err)
+		assert.Equal(t, []string{"src", "src/x.txt"}, cfg.Targets[0].Spec.(*execSpec).Inputs)
+		assert.Equal(t, []string{"cmd", "cmd/tj"}, cfg.Targets[1].Spec.(*filesetSpec).Include)
+	})
+
 	t.Run("anchors, aliases and merge keys can repeat settings across targets", func(t *testing.T) {
 		RunSetup(t)
 		write(t, `targets:
@@ -122,7 +173,7 @@ func TestConfig(t *testing.T) {
 		}
 		kinds["fake"] = kind{
 			newSpec: func() Spec { return &fakeSpec{} },
-			check:   func(Target) error { return nil },
+			prepare: func(Target) error { return nil },
 		}
 		t.Cleanup(func() { delete(kinds, "fake") })
 
@@ -165,23 +216,35 @@ func TestConfig(t *testing.T) {
 			"name with non-ascii":               {"targets:\n  - {name: caf\u00e9, kind: exec, command: x}\n", "is not a valid target name"},
 			"name starting with a -":            {"targets:\n  - {name: '-x', kind: exec, command: x}\n", `"-x" is not a valid target name`},
 			"duplicate name":                    {"targets:\n  - {name: a, kind: exec, command: x}\n  - {name: a, kind: exec, command: y}\n", "target a is defined twice"},
-			"no kind":                           {"targets:\n  - {name: a, command: x}\n", "target a has no kind (known kinds: exec)"},
-			"unknown kind":                      {"targets:\n  - {name: a, kind: bogus}\n", `target a has unknown kind "bogus" (known kinds: exec)`},
+			"no kind":                           {"targets:\n  - {name: a, command: x}\n", "target a has no kind (known kinds: exec, fetch, fileset)"},
+			"unknown kind":                      {"targets:\n  - {name: a, kind: bogus}\n", `target a has unknown kind "bogus" (known kinds: exec, fetch, fileset)`},
 			"input escaping the project":        {"targets:\n  - {name: a, kind: exec, command: x, inputs: ['../x']}\n", `inputs entry "../x" must be a relative path inside the project`},
 			"absolute input":                    {"targets:\n  - {name: a, kind: exec, command: x, inputs: [/etc/passwd]}\n", `inputs entry "/etc/passwd" must be a relative path`},
 			"the project directory itself":      {"targets:\n  - {name: a, kind: exec, command: x, inputs: ['.']}\n", `inputs entry "." must be a relative path`},
 			"a backslash in an output":          {"targets:\n  - {name: a, kind: exec, command: x, outputs: ['a\\b']}\n", `outputs entry "a\\b" must be a relative path`},
 			"a part of the outputs of a target": {"targets:\n  - {name: a, kind: exec, command: x, inputs: [':b:files']}\n", `refers to a part of the outputs of a target, which is not supported yet; use :b for all of them`},
-			"a reference with an empty target before a colon": {"targets:\n  - {name: a, kind: exec, command: x, inputs: ['::x']}\n", `input "::x" does not name a target`},
+			"a reference with an empty target before a colon": {"targets:\n  - {name: a, kind: exec, command: x, inputs: ['::x']}\n", `segment 1 is empty`},
+			"a fileset without include":                       {"targets:\n  - {name: a, kind: fileset}\n", "target a is of kind fileset and needs include"},
+			"a fileset include that is a label":               {"targets:\n  - {name: a, kind: fileset, include: [':b']}\n", `include entry ":b" starts with a colon, which means a target in inputs; include entries are paths`},
+			"a fileset include under tj-out":                  {"targets:\n  - {name: a, kind: fileset, include: [tj-out/b]}\n", `include entry "tj-out/b" is under tj-out, where the outputs of the targets are copied`},
+			"a fileset include that is not a valid pattern":   {"targets:\n  - {name: a, kind: fileset, include: ['src/[a']}\n", `include entry "src/[a" is not a valid pattern`},
+			"a fileset exclude that is a label":               {"targets:\n  - {name: a, kind: fileset, include: [x], exclude: [':b']}\n", `exclude entry ":b" starts with a colon, which means a target in inputs; exclude entries are paths`},
+			"a fileset exclude that is not a valid pattern":   {"targets:\n  - {name: a, kind: fileset, include: [x], exclude: ['src/[a']}\n", `exclude entry "src/[a" is not a valid pattern`},
+			"a fileset exclude listed twice":                  {"targets:\n  - {name: a, kind: fileset, include: [x], exclude: [y, y]}\n", `exclude lists "y" twice`},
+			"a fileset include listed twice":                  {"targets:\n  - {name: a, kind: fileset, include: [x, x]}\n", `include lists "x" twice`},
 			"an output that starts with a colon":              {"targets:\n  - {name: a, kind: exec, command: x, outputs: [':upper']}\n", `output ":upper" starts with a colon, which means a target in inputs`},
-			"a reference without a name":                      {"targets:\n  - {name: a, kind: exec, command: x, inputs: [':']}\n", `input ":" does not name a target`},
-			"a reference with a bad name":                     {"targets:\n  - {name: a, kind: exec, command: x, inputs: [':bad name']}\n", `does not name a target`},
+			"a reference without a name":                      {"targets:\n  - {name: a, kind: exec, command: x, inputs: [':']}\n", `segment 1 is empty`},
+			"a reference with a bad name":                     {"targets:\n  - {name: a, kind: exec, command: x, inputs: [':bad name']}\n", `"bad name" is not a valid name`},
+			"a reference that is not in canonical form":       {"targets:\n  - {name: a, kind: exec, command: x, inputs: [':b:/x//y']}\n", `is not normalized: write /x/y`},
+			"a reference names the input it came from":        {"targets:\n  - {name: a, kind: exec, command: x, inputs: [':bad name']}\n", `in the inputs of target a (tijolo-build.yml)`},
+			"an unsupported reference says where it is":       {"targets:\n  - {name: a, kind: exec, command: x, inputs: [':b:files']}\n", `in the inputs of target a (tijolo-build.yml)`},
 			"a reference listed twice":                        {"targets:\n  - {name: b, kind: exec, command: x, outputs: [o]}\n  - {name: a, kind: exec, command: x, inputs: [':b', ':b']}\n", `inputs lists ":b" twice`},
 			"a reference to a target that does not exist":     {"targets:\n  - {name: a, kind: exec, command: x, inputs: [':b']}\n", `input ":b" refers to a target that does not exist`},
 			"a dependency cycle":                              {"targets:\n  - {name: a, kind: exec, command: x, inputs: [':b'], outputs: [o]}\n  - {name: b, kind: exec, command: x, inputs: [':a'], outputs: [p]}\n", `dependency cycle: a -> b -> a`},
 			"an input under tj-out":                           {"targets:\n  - {name: a, kind: exec, command: x, inputs: [tj-out/copy/b]}\n", `is under tj-out, where the outputs of the targets are copied`},
-			"an input inside another input":                   {"targets:\n  - {name: a, kind: exec, command: x, inputs: [src, src/x.txt]}\n", `inputs entry "src/x.txt" is inside "src", which is also listed`},
-			"an output inside another output":                 {"targets:\n  - {name: a, kind: exec, command: x, outputs: [dist, dist/all.txt]}\n", `outputs entry "dist/all.txt" is inside "dist", which is also listed`},
+			"an env entry with no name":                       {"targets:\n  - {name: a, kind: exec, command: x, env: ['=v']}\n", `env entry "=v" must be NAME or NAME=value`},
+			"an env entry with a NUL byte":                    {"targets:\n  - {name: a, kind: exec, command: x, env: [\"A\\0\"]}\n", "has a NUL byte"},
+			"an env name listed twice":                        {"targets:\n  - {name: a, kind: exec, command: x, env: [A, 'A=1']}\n", `env lists "A" twice`},
 			"an input listed twice":                           {"targets:\n  - {name: a, kind: exec, command: x, inputs: [f, f]}\n", `inputs lists "f" twice`},
 			"exec without command":                            {"targets:\n  - {name: a, kind: exec}\n", "target a is of kind exec and needs a command"},
 		} {

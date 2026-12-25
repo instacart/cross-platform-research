@@ -1,0 +1,6 @@
+# a file of the outputs: the typed key of a plain file, read from the manifest
+args: [resolve, ":app:/dist/data.txt"]
+stdout:
+  equals: |
+    d:100644:2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824
+ignore: [tj-out]

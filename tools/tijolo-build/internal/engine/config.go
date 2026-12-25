@@ -16,6 +16,9 @@ import (
 	"github.com/instacart/go-merrors/merrors"
 	"github.com/instacart/go-testhooks/testhooks"
 	"go.yaml.in/yaml/v3"
+
+	"github.com/instacart/cross-platform-research/tools/tijolo-build/internal/label"
+	"github.com/instacart/cross-platform-research/tools/tijolo-build/internal/manifest"
 )
 
 // configFile is the name of the file that describes the project's targets.
@@ -69,6 +72,10 @@ type execSpec struct {
 	// relative to the directory it runs in. They are copied out to
 	// tj-out/<target>/ in the project directory.
 	Outputs []string `yaml:"outputs"`
+	// Env is the environment the command sees, and all of it: NAME takes the
+	// value NAME has in the environment of tj (and is left out when it has
+	// none), and NAME=value sets it.
+	Env []string `yaml:"env"`
 }
 
 // Target is one thing to build.
@@ -111,17 +118,20 @@ func probeText(v any) string {
 }
 
 // kind is a built-in kind of target: the struct a target of this kind is
-// read into, how to check one and how to build one. A new kind is added here
-// and nowhere else.
+// read into, how to prepare one and how to build one. A new kind is added here
+// and nowhere else. Preparing a target is checking it against its kind and
+// reading what the run needs from it (a list of patterns, say).
 type kind struct {
 	newSpec func() Spec
-	check   func(Target) error
-	run     func(context.Context, Options, *runDir, Target) error
+	prepare func(Target) error
+	run     func(context.Context, Options, *runDir, Target) (manifest.Manifest, error)
 }
 
 // kinds are the built-in kinds of target, by name.
 var kinds = map[string]kind{
-	"exec": {newSpec: func() Spec { return &execSpec{} }, check: checkExec, run: runExec},
+	"exec":    {newSpec: func() Spec { return &execSpec{} }, prepare: prepareExec, run: runExec},
+	"fetch":   {newSpec: func() Spec { return &fetchSpec{} }, prepare: prepareFetch, run: runFetch},
+	"fileset": {newSpec: func() Spec { return &filesetSpec{} }, prepare: prepareFileset, run: runFileset},
 }
 
 // kindNames lists the known kinds, sorted, for messages.
@@ -169,13 +179,13 @@ func loadConfig(dir string) (Config, error) {
 		switch {
 		case t.Name == "":
 			return Config{}, merrors.Errorf("%s: target %d has no name", configFile, i+1)
-		case !validName.MatchString(t.Name):
+		case !label.ValidName(t.Name):
 			return Config{}, merrors.Errorf("%s: %q is not a valid target name (letters, digits, - and _, and not starting with -)", configFile, t.Name)
 		case seen[t.Name]:
 			return Config{}, merrors.Errorf("%s: target %s is defined twice", configFile, t.Name)
 		}
 		seen[t.Name] = true
-		if err := checkTarget(t); err != nil {
+		if err := prepareTarget(t); err != nil {
 			return Config{}, err
 		}
 	}
@@ -186,8 +196,8 @@ func loadConfig(dir string) (Config, error) {
 	return Config{Targets: ordered}, nil
 }
 
-// checkTarget checks a target against its kind.
-func checkTarget(t Target) error {
+// prepareTarget checks a target against its kind and reads what its run needs.
+func prepareTarget(t Target) error {
 	if t.Kind == "" {
 		return merrors.Errorf("%s: target %s has no kind (known kinds: %s)", configFile, t.Name, kindNames())
 	}
@@ -195,7 +205,7 @@ func checkTarget(t Target) error {
 	if !ok {
 		return merrors.Errorf("%s: target %s has unknown kind %q (known kinds: %s)", configFile, t.Name, t.Kind, kindNames())
 	}
-	return k.check(t)
+	return k.prepare(t)
 }
 
 // uses lists the targets an exec target takes the outputs of (its inputs of
@@ -203,7 +213,7 @@ func checkTarget(t Target) error {
 func (s *execSpec) uses() []string {
 	var uses []string
 	for _, in := range s.Inputs {
-		if name, ok := strings.CutPrefix(in, ":"); ok {
+		if name, ok := dependency(in); ok {
 			uses = append(uses, name)
 		}
 	}
@@ -213,58 +223,94 @@ func (s *execSpec) uses() []string {
 // outputs lists the paths an exec target produces.
 func (s *execSpec) outputs() []string { return s.Outputs }
 
-// checkExec checks an exec target.
-func checkExec(t Target) error {
+// prepareExec checks an exec target.
+func prepareExec(t Target) error {
 	spec := t.Spec.(*execSpec)
 	if strings.TrimSpace(spec.Command) == "" {
 		return merrors.Errorf("%s: target %s is of kind exec and needs a command", configFile, t.Name)
 	}
-	for field, paths := range map[string][]string{"inputs": spec.Inputs, "outputs": spec.Outputs} {
-		seen := map[string]bool{}
-		for _, p := range paths {
-			if strings.HasPrefix(p, ":") && field == "outputs" {
-				return merrors.Errorf("%s: target %s: output %q starts with a colon, which means a target in inputs; outputs are paths", configFile, t.Name, p)
-			}
-			if name, ok := strings.CutPrefix(p, ":"); ok && field == "inputs" {
-				if target, _, hasPart := strings.Cut(name, ":"); hasPart && validName.MatchString(target) {
-					return merrors.Errorf("%s: target %s: input %q refers to a part of the outputs of a target, which is not supported yet; use :%s for all of them", configFile, t.Name, p, target)
-				}
-				if !validName.MatchString(name) {
-					return merrors.Errorf("%s: target %s: input %q does not name a target (:name, with letters, digits, - and _)", configFile, t.Name, p)
-				}
-				if seen[p] {
-					return merrors.Errorf("%s: target %s: inputs lists %q twice", configFile, t.Name, p)
-				}
-				seen[p] = true
-				continue
-			}
-			if p == "." || !fs.ValidPath(p) || strings.Contains(p, `\`) {
-				return merrors.Errorf("%s: target %s: %s entry %q must be a relative path inside the project, written with forward slashes and without . or ..", configFile, t.Name, field, p)
-			}
-			if field == "inputs" && (p == outDir || strings.HasPrefix(p, outDir+"/")) {
-				return merrors.Errorf("%s: target %s: input %q is under %s, where the outputs of the targets are copied; use :target to take the outputs of a target", configFile, t.Name, p, outDir)
-			}
-			if seen[p] {
-				return merrors.Errorf("%s: target %s: %s lists %q twice", configFile, t.Name, field, p)
-			}
-			seen[p] = true
+	names := map[string]bool{}
+	for _, e := range spec.Env {
+		name, _, _ := strings.Cut(e, "=")
+		if strings.ContainsRune(e, 0) {
+			return merrors.Errorf("%s: target %s: env entry %q has a NUL byte", configFile, t.Name, e)
 		}
-		// A path inside another one that is listed would be given twice.
-		for _, p := range paths {
-			for _, q := range paths {
-				if strings.HasPrefix(p, q+"/") {
-					return merrors.Errorf("%s: target %s: %s entry %q is inside %q, which is also listed", configFile, t.Name, field, p, q)
-				}
-			}
+		if name == "" {
+			return merrors.Errorf("%s: target %s: env entry %q must be NAME or NAME=value", configFile, t.Name, e)
 		}
+		if names[name] {
+			return merrors.Errorf("%s: target %s: env lists %q twice", configFile, t.Name, name)
+		}
+		names[name] = true
+	}
+	if err := checkPathList(t, inputsRules, spec.Inputs); err != nil {
+		return err
+	}
+	if err := checkPathList(t, outputsRules, spec.Outputs); err != nil {
+		return err
 	}
 	return nil
 }
 
-// validName is what a target name may look like. It is strict to start with:
-// names end up in labels and on the command line, and it is easier to allow
-// more later than to take names away.
-var validName = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_-]*$`)
+// pathListRules says how a list of paths of a target is checked and how it is
+// named in a message.
+type pathListRules struct {
+	// field is the name of the list in the file, one is an entry of it and many
+	// is the entries, as a message says them.
+	field, one, many string
+	// labels is whether an entry may be a label (:name) of a target.
+	labels bool
+	// underOutDir is whether an entry may be under tj-out.
+	underOutDir bool
+}
+
+var (
+	// The inputs are paths of the project, or labels of targets.
+	inputsRules = pathListRules{field: "inputs", one: "input", many: "inputs", labels: true}
+	// The outputs are paths of the worktree of the target.
+	outputsRules = pathListRules{field: "outputs", one: "output", many: "outputs", underOutDir: true}
+)
+
+// checkPathList checks a list of paths of a target against the rules.
+func checkPathList(t Target, rules pathListRules, paths []string) error {
+	seen := map[string]bool{}
+	for _, p := range paths {
+		if strings.HasPrefix(p, ":") && !rules.labels {
+			return merrors.Errorf("%s: target %s: %s %q starts with a colon, which means a target in inputs; %s are paths", configFile, t.Name, rules.one, p, rules.many)
+		}
+		if strings.HasPrefix(p, ":") {
+			// A label in a build file is read strictly: one spelling.
+			l, err := label.Parse(p)
+			if err != nil {
+				// The label package names the label; this says where it was found.
+				return merrors.Wrap(err, merrors.WithMessagef("in the inputs of target %s (%s)", t.Name, configFile))
+			}
+			if _, unsupported := targetName(l); unsupported != "" {
+				return merrors.Wrap(merrors.Errorf("%q %s", p, unsupported), merrors.WithMessagef("in the inputs of target %s (%s)", t.Name, configFile))
+			}
+			if seen[p] {
+				return merrors.Errorf("%s: target %s: inputs lists %q twice", configFile, t.Name, p)
+			}
+			seen[p] = true
+			continue
+		}
+		if p == "." || !fs.ValidPath(p) || strings.Contains(p, `\`) {
+			return merrors.Errorf("%s: target %s: %s entry %q must be a relative path inside the project, written with forward slashes and without . or ..", configFile, t.Name, rules.field, p)
+		}
+		if !rules.underOutDir && (p == outDir || strings.HasPrefix(p, outDir+"/")) {
+			hint := ""
+			if rules.labels {
+				hint = "; use :target to take the outputs of a target"
+			}
+			return merrors.Errorf("%s: target %s: %s %q is under %s, where the outputs of the targets are copied%s", configFile, t.Name, rules.one, p, outDir, hint)
+		}
+		if seen[p] {
+			return merrors.Errorf("%s: target %s: %s lists %q twice", configFile, t.Name, rules.field, p)
+		}
+		seen[p] = true
+	}
+	return nil
+}
 
 // Patterns of the messages of the YAML library that mention Go types.
 var (

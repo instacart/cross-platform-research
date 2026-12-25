@@ -1,0 +1,6 @@
+targets:
+  - name: two
+    kind: exec
+    inputs: [a, a2]
+    command: cp a x.txt && cp a2 y.txt
+    outputs: [y.txt, x.txt]

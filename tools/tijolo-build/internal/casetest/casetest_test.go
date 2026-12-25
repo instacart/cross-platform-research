@@ -228,20 +228,15 @@ func TestCasetest(t *testing.T) {
 			RunSetup(t)
 			writeCase(t, caseDir(), input, output)
 			var gotDir string
-			var gotEnv []string
+			var gotEnv map[string]string
 			RunCase(rec(), caseDir(), func(ctx context.Context, o engine.Options) engine.Result {
 				gotDir, gotEnv = o.Dir, o.Env
 				return engineCopyAToB(ctx, o)
 			})
 			assert.Empty(t, rec().errors)
-			assert.Contains(t, gotEnv, "LC_ALL=C")
-			assert.Contains(t, gotEnv, "TZ=UTC")
-			var home string
-			for _, kv := range gotEnv {
-				if v, ok := strings.CutPrefix(kv, "HOME="); ok {
-					home = v
-				}
-			}
+			assert.Equal(t, "C", gotEnv["LC_ALL"])
+			assert.Equal(t, "UTC", gotEnv["TZ"])
+			home := gotEnv["HOME"]
 			require.NotEmpty(t, home)
 			assert.NotEqual(t, gotDir, home)
 			assert.NotContains(t, home+"/", gotDir+"/")
@@ -614,6 +609,176 @@ func TestCasetest(t *testing.T) {
 			assert.Contains(t, rec().errors[0], "cannot compare the output")
 			assert.Contains(t, rec().errors[0], "walk failed")
 			assert.Contains(t, rec().errors[0], "casetest_test.go")
+		})
+	})
+
+	t.Run("RunCaseWarm", func(t *testing.T) {
+		caseDir := Let(t, func(t *testing.T) string { return t.TempDir() })
+		rec := Let(t, func(t *testing.T) *recorder { return &recorder{t: t} })
+		// runWith runs the case that copies a to b with the fake engine of a test, which
+		// is told which run it is (1 or 2), and returns the options of each run.
+		runWith := func(t *testing.T, engineFn func(call int, o engine.Options) engine.Result) []engine.Options {
+			t.Helper()
+			writeCase(t, caseDir(), map[string]string{"a": "hello\n"}, map[string]string{"b": "hello\n"})
+			var calls []engine.Options
+			RunCaseWarm(rec(), caseDir(), func(ctx context.Context, o engine.Options) engine.Result {
+				calls = append(calls, o)
+				return engineFn(len(calls), o)
+			})
+			return calls
+		}
+		copyAToB := func(_ int, o engine.Options) engine.Result { return engineCopyAToB(context.Background(), o) }
+
+		t.Run("runs the engine twice in the same directory, with the same cache, environment and temporary directory", func(t *testing.T) {
+			RunSetup(t)
+
+			calls := runWith(t, copyAToB)
+
+			require.Len(t, calls, 2)
+			assert.NotEmpty(t, calls[0].CacheDir)
+			assert.Equal(t, calls[0].CacheDir, calls[1].CacheDir)
+			assert.Equal(t, calls[0].Dir, calls[1].Dir)
+			assert.Equal(t, calls[0].TempDir, calls[1].TempDir)
+			assert.Equal(t, calls[0].Env, calls[1].Env)
+			assert.Empty(t, rec().errors)
+		})
+
+		// countingCopy copies a to b and reports the counts of the run.
+		countingCopy := func(ran, restored int) func(int, engine.Options) engine.Result {
+			return func(_ int, o engine.Options) engine.Result {
+				res := engineCopyAToB(context.Background(), o)
+				res.Ran, res.Restored = ran, restored
+				return res
+			}
+		}
+
+		t.Run("a second run that restores what the first run ran passes", func(t *testing.T) {
+			RunSetup(t)
+
+			runWith(t, func(call int, o engine.Options) engine.Result {
+				if call == 1 {
+					return countingCopy(2, 1)(call, o)
+				}
+				return countingCopy(0, 3)(call, o)
+			})
+
+			assert.Empty(t, rec().errors)
+		})
+
+		t.Run("reports a second run that runs a target again after a first run that succeeded", func(t *testing.T) {
+			RunSetup(t)
+
+			runWith(t, func(call int, o engine.Options) engine.Result {
+				if call == 1 {
+					return countingCopy(2, 0)(call, o)
+				}
+				return countingCopy(1, 1)(call, o)
+			})
+
+			assert.Equal(t, []string{"second run: the engine ran 1 targets and restored 1, although the first run succeeded and its cache was kept: want 0 and 2"}, rec().errors)
+		})
+
+		t.Run("reports a second run that restores fewer targets than the first run handled", func(t *testing.T) {
+			RunSetup(t)
+
+			runWith(t, func(call int, o engine.Options) engine.Result {
+				if call == 1 {
+					return countingCopy(2, 0)(call, o)
+				}
+				return countingCopy(0, 0)(call, o)
+			})
+
+			assert.Contains(t, rec().all(), "want 0 and 2")
+		})
+
+		t.Run("a second run that runs a target again is not reported when the first run was expected to fail", func(t *testing.T) {
+			RunSetup(t)
+			writeTree(t, filepath.Join(caseDir(), "input"), map[string]string{"a": "hello\n"})
+			writeTree(t, caseDir(), map[string]string{"case.yml": "exit_code: 1\n"})
+
+			RunCaseWarm(rec(), caseDir(), func(_ context.Context, o engine.Options) engine.Result {
+				return engine.Result{ExitCode: 1, Ran: 1}
+			})
+
+			assert.Empty(t, rec().errors)
+		})
+
+		t.Run("reports a second run with another exit code", func(t *testing.T) {
+			RunSetup(t)
+
+			runWith(t, func(call int, o engine.Options) engine.Result {
+				if call == 2 {
+					return engine.Result{ExitCode: 1}
+				}
+				return engineCopyAToB(context.Background(), o)
+			})
+
+			assert.Contains(t, rec().all(), "second run: the engine exited with code 1, want 0 (as the first run)")
+		})
+
+		t.Run("reports files that the second run changes", func(t *testing.T) {
+			RunSetup(t)
+
+			runWith(t, func(call int, o engine.Options) engine.Result {
+				res := engineCopyAToB(context.Background(), o)
+				if call == 2 {
+					_ = os.Remove(filepath.Join(o.Dir, "b"))
+					_ = os.WriteFile(filepath.Join(o.Dir, "stray"), []byte("x"), 0o644)
+				}
+				return res
+			})
+
+			assert.Contains(t, rec().errors, "second run: missing file b")
+			assert.Contains(t, rec().errors, "second run: unexpected file stray: it is not an input and not listed in case.yml (list it in outputs_matching, or in ignore)")
+		})
+
+		t.Run("a first run that gave the wrong code is reported once, and the second run is compared with the first", func(t *testing.T) {
+			RunSetup(t)
+
+			runWith(t, func(_ int, o engine.Options) engine.Result {
+				_ = engineCopyAToB(context.Background(), o)
+				return engine.Result{ExitCode: 2}
+			})
+
+			require.Len(t, rec().errors, 1)
+			assert.Contains(t, rec().errors[0], "the engine exited with code 2, want 0")
+		})
+
+		t.Run("a case that cannot be run is reported once, and the engine does not run", func(t *testing.T) {
+			RunSetup(t)
+			calls := 0
+
+			RunCaseWarm(rec(), filepath.Join(t.TempDir(), "missing"), func(context.Context, engine.Options) engine.Result {
+				calls++
+				return engine.Result{}
+			})
+
+			assert.Equal(t, 0, calls)
+			assert.Len(t, rec().errors, 1)
+		})
+	})
+
+	t.Run("RunCasesWarm", func(t *testing.T) {
+		t.Run("runs every case twice", func(t *testing.T) {
+			dir := t.TempDir()
+			for _, name := range []string{"one", "two"} {
+				writeCase(t, filepath.Join(dir, name), map[string]string{"a": name}, map[string]string{"b": name})
+			}
+			var mu sync.Mutex
+			seen := map[string]int{}
+			t.Run("group", func(t *testing.T) {
+				RunCasesWarm(t, dir, func(ctx context.Context, o engine.Options) engine.Result {
+					a, err := os.ReadFile(filepath.Join(o.Dir, "a"))
+					if !assert.NoError(t, err) {
+						return engine.Result{ExitCode: 1}
+					}
+					mu.Lock()
+					seen[string(a)]++
+					mu.Unlock()
+					return engineCopyAToB(ctx, o)
+				})
+			})
+			assert.Equal(t, map[string]int{"one": 2, "two": 2}, seen)
 		})
 	})
 

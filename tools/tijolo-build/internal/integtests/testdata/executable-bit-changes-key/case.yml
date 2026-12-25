@@ -1,0 +1,6 @@
+# an output that is executable has another key than the same bytes as a plain file (resolve-prints-a-stable-key)
+args: [resolve, ":x"]
+stdout:
+  equals: |
+    d:040000:05f78e3c5d89191082b20756421a7b5182db615bd0cdd93309846edeaaf13e2b
+ignore: [tj-out]

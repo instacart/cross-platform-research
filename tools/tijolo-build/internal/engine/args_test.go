@@ -5,6 +5,7 @@ package engine
 import (
 	"bytes"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/instacart/go-merrors/merrors"
@@ -41,6 +42,54 @@ func TestArgs(t *testing.T) {
 			assert.Contains(t, err.Error(), `list takes no arguments, got ":a"`)
 		})
 
+		t.Run("resolve takes exactly one label, written like the targets of build", func(t *testing.T) {
+			for _, arg := range []string{":a", ".:a", "./:a"} {
+				t.Run(arg, func(t *testing.T) {
+					cmd, err := parseArgs([]string{"resolve", arg})
+
+					require.NoError(t, err)
+					assert.Equal(t, command{name: "resolve", targets: []string{"a"}}, cmd)
+				})
+			}
+
+			for _, tc := range []struct {
+				args []string
+				want string
+			}{
+				{[]string{"resolve"}, "resolve takes exactly one label, like :app or :app:/bin/app"},
+				{[]string{"resolve", ":a", ":b"}, "resolve takes exactly one label, like :app or :app:/bin/app"},
+				{[]string{"resolve", "--keep"}, `unknown option "--keep"`},
+				{[]string{"resolve", "a"}, "not a label: a target is written :a"},
+				{[]string{"resolve", ":a:files"}, `":a:files" refers to a part of the outputs of a target, which is not supported yet`},
+				{[]string{"resolve", ":a:files:/x"}, "not supported yet"},
+				{[]string{"resolve", ":a:/x:/y"}, "not supported yet"},
+				{[]string{"resolve", "./sub:a:/x"}, "refers to a target in another directory"},
+			} {
+				t.Run(strings.Join(tc.args, " "), func(t *testing.T) {
+					_, err := parseArgs(tc.args)
+
+					var usageErr *usageError
+					require.ErrorAs(t, err, &usageErr)
+					assert.Contains(t, err.Error(), tc.want)
+				})
+			}
+		})
+
+		t.Run("resolve takes a file of the outputs as :target:/path", func(t *testing.T) {
+			for arg, want := range map[string]command{
+				":a:/f":        {name: "resolve", targets: []string{"a"}, file: "f"},
+				".:a:/d/f.txt": {name: "resolve", targets: []string{"a"}, file: "d/f.txt"},
+				"./:a:/d/f":    {name: "resolve", targets: []string{"a"}, file: "d/f"},
+			} {
+				t.Run(arg, func(t *testing.T) {
+					cmd, err := parseArgs([]string{"resolve", arg})
+
+					require.NoError(t, err)
+					assert.Equal(t, want, cmd)
+				})
+			}
+		})
+
 		t.Run("--keep is an option of build, in any position among the targets", func(t *testing.T) {
 			cmd, err := parseArgs([]string{"build", ":a", "--keep", ":b"})
 			require.NoError(t, err)
@@ -52,6 +101,37 @@ func TestArgs(t *testing.T) {
 
 			_, err = parseArgs([]string{"list", "--keep"})
 			require.Error(t, err)
+		})
+
+		t.Run("--check-determinism is an option of build, and not of the other commands, and it does not go with --no-cache", func(t *testing.T) {
+			cmd, err := parseArgs([]string{"build", "--check-determinism", ":a"})
+			require.NoError(t, err)
+			assert.Equal(t, command{name: "build", targets: []string{"a"}, checkDeterminism: true}, cmd)
+
+			_, err = parseArgs([]string{"resolve", "--check-determinism"})
+			assert.ErrorContains(t, err, `unknown option "--check-determinism"`)
+
+			_, err = parseArgs([]string{"build", "--no-cache", "--check-determinism"})
+			assert.ErrorContains(t, err, "--no-cache and --check-determinism cannot be used together")
+			var usage *usageError
+			assert.ErrorAs(t, err, &usage)
+		})
+
+		t.Run("what the cache does with the actions follows the options", func(t *testing.T) {
+			assert.Equal(t, useActions, command{}.actions())
+			assert.Equal(t, skipActions, command{noCache: true}.actions())
+			assert.Equal(t, checkActions, command{checkDeterminism: true}.actions())
+		})
+
+		t.Run("--no-cache is an option of build, and not of the other commands", func(t *testing.T) {
+			cmd, err := parseArgs([]string{"build", "--no-cache", ":a", "--keep"})
+			require.NoError(t, err)
+			assert.Equal(t, command{name: "build", targets: []string{"a"}, keep: true, noCache: true}, cmd)
+
+			_, err = parseArgs([]string{"resolve", "--no-cache"})
+			assert.ErrorContains(t, err, `unknown option "--no-cache"`)
+			_, err = parseArgs([]string{"list", "--no-cache"})
+			assert.ErrorContains(t, err, "list takes no arguments")
 		})
 
 		t.Run("help in its three spellings", func(t *testing.T) {
@@ -69,14 +149,28 @@ func TestArgs(t *testing.T) {
 			assert.Contains(t, err.Error(), `help takes no arguments, got "build"`)
 		})
 
+		t.Run("a target typed loosely is read like the canonical one", func(t *testing.T) {
+			for _, arg := range []string{":a", ".:a", "./:a", "./.:a"} {
+				t.Run(arg, func(t *testing.T) {
+					cmd, err := parseArgs([]string{"build", arg})
+
+					require.NoError(t, err)
+					assert.Equal(t, []string{"a"}, cmd.targets)
+				})
+			}
+		})
+
 		t.Run("mistakes are usage errors that say what is wrong", func(t *testing.T) {
 			for name, tc := range map[string]struct {
 				args []string
 				want string
 			}{
-				"a target without the colon":   {[]string{"build", "copy"}, `"copy" is not a target: targets are written :copy`},
-				"a target with a bad name":     {[]string{"build", ":a/b"}, `":a/b" is not a target: targets are written :name`},
-				"an empty target":              {[]string{"build", ":"}, `":" is not a target`},
+				"a target without the colon":   {[]string{"build", "copy"}, "not a label: a target is written :copy\nin label \"copy\""},
+				"a target with a bad name":     {[]string{"build", ":a/b"}, "\"a/b\" is a name and a name cannot contain /\nin label \":a/b\""},
+				"a path in the label":          {[]string{"build", ":a:/x"}, `":a:/x" refers to a part of the outputs of a target, which is not supported yet; use :a for all of them`},
+				"a fileset in the label":       {[]string{"build", ":a:files"}, `":a:files" refers to a part of the outputs of a target, which is not supported yet; use :a`},
+				"a directory in the label":     {[]string{"build", "./sub:a"}, `"./sub:a" refers to a target in another directory, which is not supported yet`},
+				"an empty target":              {[]string{"build", ":"}, "segment 1 is empty (empty segments are not supported yet)\nin label \":\""},
 				"an option":                    {[]string{"build", "--fast"}, `unknown option "--fast"`},
 				"an unknown command":           {[]string{"frobnicate"}, `unknown command "frobnicate"`},
 				"a target in place of command": {[]string{":a"}, `unknown command ":a" (did you mean: tj build :a)`},

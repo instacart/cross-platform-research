@@ -1,0 +1,5 @@
+targets:
+  - name: odd
+    kind: exec
+    command: mkdir d && echo x > 'd/a\b'
+    outputs: [d]

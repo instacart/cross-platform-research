@@ -1,0 +1,6 @@
+# resolve takes exactly one label
+args: [resolve, ":copy", ":copy"]
+exit_code: 2
+stderr:
+  contains: ['tj: resolve takes exactly one label, like :app or :app:/bin/app']
+ignore: [tj-out]

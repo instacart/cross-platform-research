@@ -1,0 +1,4 @@
+# what a person types is read leniently: .:one is :one
+args: [build, ".:one"]
+outputs_matching:
+  - tj-out/one/one.txt

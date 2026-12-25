@@ -1,0 +1,5 @@
+# two targets take the same named set of files with :sources; the fileset itself
+# writes nothing to tj-out
+outputs_matching:
+  - tj-out/count/count.txt
+  - tj-out/upper/upper.txt

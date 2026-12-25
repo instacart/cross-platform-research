@@ -1,0 +1,4 @@
+targets:
+  - name: none
+    kind: exec
+    command: "true"

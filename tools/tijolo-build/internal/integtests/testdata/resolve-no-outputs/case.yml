@@ -1,0 +1,6 @@
+# a target without outputs has the key of the empty fileset
+args: [resolve, ":none"]
+stdout:
+  equals: |
+    d:040000:6bb5d7d303a904057df9c5b5d54ec9b459b6d067ce50f36a362e9deefd625843
+ignore: [tj-out]

@@ -1,0 +1,8 @@
+# a directory of the outputs is not a file: the error says so
+args: [resolve, ":app:/dist/bin"]
+exit_code: 1
+stdout:
+  equals: ""
+stderr:
+  contains: ['dist/bin is a directory in the outputs of :app, not a file']
+ignore: [tj-out]

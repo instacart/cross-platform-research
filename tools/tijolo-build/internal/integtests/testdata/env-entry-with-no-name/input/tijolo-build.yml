@@ -1,0 +1,5 @@
+targets:
+  - name: a
+    kind: exec
+    command: echo hi
+    env: ["=v"]

@@ -1,0 +1,6 @@
+# permission bits other than the owner's execute bit are not part of the key (same key as resolve-prints-a-stable-key)
+args: [resolve, ":x"]
+stdout:
+  equals: |
+    d:040000:c2f16431f6d70d1b226552044dedf0d836b350b5700aa16f29ee0c2d0853bf0f
+ignore: [tj-out]

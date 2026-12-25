@@ -1,0 +1,8 @@
+# tj resolve builds the target like tj build does: the outputs are in tj-out
+args: [resolve, ":copy"]
+stdout:
+  equals: |
+    d:040000:c2f16431f6d70d1b226552044dedf0d836b350b5700aa16f29ee0c2d0853bf0f
+outputs_matching:
+  - tj-out/copy/b
+ignore: [tj-out/.gitignore]

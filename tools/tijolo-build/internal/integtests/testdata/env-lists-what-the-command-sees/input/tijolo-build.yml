@@ -1,0 +1,6 @@
+targets:
+  - name: show
+    kind: exec
+    command: echo "$TZ $FIXED ${LC_ALL-unset} ${HOME-unset}" > seen.txt
+    outputs: [seen.txt]
+    env: [TZ, FIXED=set]

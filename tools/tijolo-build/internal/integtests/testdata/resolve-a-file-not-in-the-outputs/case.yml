@@ -1,0 +1,8 @@
+# a path that is not in the outputs is an error (exit 1), after the target ran, and nothing is printed on standard output
+args: [resolve, ":app:/dist/nope.txt"]
+exit_code: 1
+stdout:
+  equals: ""
+stderr:
+  contains: ['dist/nope.txt is not in the outputs of :app']
+ignore: [tj-out]

@@ -1,0 +1,9 @@
+targets:
+  - name: sources
+    kind: fileset
+    include: ["src/**/*.txt"]
+  - name: lines
+    kind: exec
+    inputs: [":sources"]
+    command: cat src/one.txt src/deep/two.txt | wc -l | tr -d ' ' > lines.txt && ls src | tr '\n' ' ' >> lines.txt
+    outputs: [lines.txt]
